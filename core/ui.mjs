@@ -46,9 +46,12 @@ function cookies(req) {
   return out;
 }
 
+// Every reply names its type, so no text (an error message included) is
+// ever read as HTML: JSON for API objects, text/plain unless told otherwise.
 function send(res, status, body, headers = {}) {
   const json = typeof body !== 'string' && !Buffer.isBuffer(body);
-  res.writeHead(status, { ...SECURITY_HEADERS, ...(json && { 'Content-Type': 'application/json' }), ...headers });
+  const type = json ? 'application/json; charset=utf-8' : (headers['Content-Type'] ?? 'text/plain; charset=utf-8');
+  res.writeHead(status, { ...SECURITY_HEADERS, ...headers, 'Content-Type': type });
   res.end(json ? JSON.stringify(body) : body);
 }
 

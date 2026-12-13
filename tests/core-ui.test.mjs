@@ -105,6 +105,12 @@ test('the bundle is served with the app shell for client routes and nothing outs
 test('without a bundle HQ says so', async (t) => {
   const ui = await startUi({ port: 0, machine: fakeMachine(), dir: mkdtempSync(join(tmpdir(), 'hq-ui-empty-')) });
   t.after(() => ui.close());
-  const r = await call(Number(new URL(ui.url).port), '/');
+  const port = Number(new URL(ui.url).port);
+  const r = await call(port, '/');
   assert.equal(r.status, 503);
+  // Every reply names a non-HTML type, so no text is read as HTML.
+  assert.equal(r.headers['content-type'], 'text/plain; charset=utf-8');
+  const api = await call(port, '/api/web/session');
+  assert.equal(api.status, 401);
+  assert.equal(api.headers['content-type'], 'application/json; charset=utf-8');
 });

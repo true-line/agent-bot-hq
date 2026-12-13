@@ -97,7 +97,10 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
     const url = grant.verification_uri_complete ?? grant.verification_uri;
     print(`To connect this Mac to Harbor, open\n\n  ${url}\n\nand approve code ${grant.user_code}. Waiting for approval...`,
       { user_code: grant.user_code, verification_uri: url, expires_at: grant.expires_at });
-    await h.waitForApproval();
+    // The enrollment polls on unreferenced timers; keep this foreground
+    // command alive until Harbor answers.
+    const keepAlive = setInterval(() => {}, 60_000);
+    try { await h.waitForApproval(); } finally { clearInterval(keepAlive); }
     const status = h.status();
     if (!status.enrolled) throw new Error(`Harbor did not approve this Mac${status.grant?.error ? `: ${status.grant.error}` : ''}`);
     const seen = await h.checkIn();
@@ -131,8 +134,10 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
   }
 
   if (cmd === 'run' && !sub) {
-    const h = harbor();
     const tick = async () => {
+      // A fresh client each time, so `connect --force` from another
+      // process (a new device key) is picked up without a restart.
+      const h = harbor();
       if (!h.status().enrolled) return;
       try { await h.checkIn(); } catch (e) { console.error(`agent-bot-hq: Harbor check-in failed: ${e.message}`); }
     };
