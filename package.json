@@ -11,5 +11,8 @@
   },
   "engines": {
     "node": ">=20"
+  },
+  "bin": {
+    "agent-bot-hq": "core/main.mjs"
   }
 }

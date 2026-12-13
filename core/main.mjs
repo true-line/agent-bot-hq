@@ -1,0 +1,173 @@
+#!/usr/bin/env node
+// agent-bot-hq: the pilot HQ core. See core/README.md.
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { brewItem, catalogDelivery } from './catalog.mjs';
+import { createHarbor } from './harbor.mjs';
+import { ensureHome as loadHome, fingerprint, hqHome, loadKey } from './keys.mjs';
+import { channelDir, createMachineClient, MachineRefused } from './machine.mjs';
+import * as service from './service.mjs';
+
+const USAGE = `usage: agent-bot-hq <command> [--json]
+
+  pair                   show HQ's channel key and the command that pairs it with Machine
+  machine status         ask Machine for its status over the signed channel
+  brew install FORMULA   ask Machine to install one Homebrew formula
+  defaults read DOMAIN KEY            read one macOS user default through Machine
+  defaults write DOMAIN KEY TYPE VAL  write one (TYPE is bool, int, float or string)
+  ui [--port N]          serve the local UI on 127.0.0.1 and print its one-time sign-in link
+  connect [--force]      connect this Mac to Harbor; prints a code to approve there
+  harbor status          show whether this Mac is connected to Harbor
+  harbor check-in        call in to Harbor once, so it shows this Mac as active
+  run                    stay running and check in to Harbor every five minutes
+  service install        (macOS, sudo) run HQ as a LaunchDaemon in the _agent-bot-hq account
+  service uninstall      (macOS, sudo) remove that LaunchDaemon; the account and keys stay
+  service status         show whether the LaunchDaemon is installed and running
+
+HQ keeps its keys in $AGENT_BOT_HQ_HOME (default ~/.agent-bot-hq).
+Machine's channel is found at $AGENT_MACHINE_CHANNEL or the Homebrew prefix.
+Harbor is $AGENT_BOT_HARBOR (default https://agents.true-line.ai).
+The Harbor device key is a file in HQ's home. AGENT_BOT_HQ_DEVICE_KEY=machine
+has Machine hold and sign with it instead (needs owner-presence pairing and a
+signed keyd; not part of the pilot).`;
+
+export const CHECK_IN_MS = 5 * 60_000;
+
+export function pairCommand(pub) {
+  return `managed-machine daemon pair --client agent-daemon --enroll ${pub.toString('hex')} --fingerprint ${fingerprint(pub)}`;
+}
+
+export async function run(argv, { env = process.env, out = console.log, harborOptions = {} } = {}) {
+  const json = argv.includes('--json');
+  const force = argv.includes('--force');
+  const args = argv.filter((a) => a !== '--json' && a !== '--force');
+  const home = hqHome(env);
+  const print = (human, data) => out(json ? JSON.stringify(data) : human);
+  const [cmd, sub, arg] = args;
+
+  if (cmd === 'pair' && !sub) {
+    const key = loadKey(home, 'channel');
+    const command = pairCommand(key.publicKey);
+    print(`HQ channel key ${fingerprint(key.publicKey)}\n\nAs the Mac's admin (the account that owns Homebrew), run:\n\n  ${command}\n`,
+      { public_key: key.publicKey.toString('hex'), fingerprint: fingerprint(key.publicKey), command });
+    return 0;
+  }
+
+  if (cmd === 'machine' && sub === 'status' && !arg) {
+    const machine = createMachineClient({ home, key: loadKey(home, 'channel'), dir: channelDir(env) });
+    const status = await machine.status();
+    print(`Machine is ${status.state}`, { machine: status });
+    return 0;
+  }
+
+  if (cmd === 'brew' && sub === 'install' && arg && args.length === 3) {
+    const item = brewItem(arg);
+    const machine = createMachineClient({ home, key: loadKey(home, 'channel'), dir: channelDir(env) });
+    await machine.deliverCatalog(catalogDelivery([item], loadKey(home, 'catalog')));
+    const planId = await machine.plan(item.name, 'global');
+    const state = await machine.apply(planId);
+    print(`Machine installed ${item.formula} (plan ${planId})`, { formula: item.formula, plan: planId, state });
+    return 0;
+  }
+
+  if (cmd === 'defaults' && (sub === 'read' && args.length === 4 || sub === 'write' && args.length === 6)) {
+    const machine = createMachineClient({ home, key: loadKey(home, 'channel'), dir: channelDir(env) });
+    const [, , domain, key, type, value] = args;
+    const got = await machine.defaults(domain, key, sub === 'write' ? { type, value } : undefined);
+    if (got.state === 'unconfirmed') {
+      print(`${domain} ${key}: Machine wrote it but could not read it back; run defaults read to check`, got);
+      return 1;
+    }
+    print(got.exists ? `${domain} ${key} = ${got.value} (${got.type})` : `${domain} ${key} is not set`, got);
+    return 0;
+  }
+
+  if (cmd === 'ui' && (!sub || sub === '--port')) {
+    const { startUi } = await import('./ui.mjs');
+    const i = argv.indexOf('--port');
+    const ui = await startUi({ home, env, port: i >= 0 ? Number(argv[i + 1]) : Number(env.AGENT_BOT_HQ_UI_PORT ?? 8093) });
+    print(`HQ's local UI: ${ui.signInUrl}\n(one-time link; it works once, from this Mac)`, { url: ui.url, sign_in_url: ui.signInUrl });
+    await new Promise((resolve) => { for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, resolve); });
+    await ui.close();
+    return 0;
+  }
+
+  const harbor = () => createHarbor({ home: loadHome(home), ...(env.AGENT_BOT_HARBOR && { server: env.AGENT_BOT_HARBOR }),
+    ...(env.AGENT_BOT_HQ_DEVICE_KEY && { deviceKey: env.AGENT_BOT_HQ_DEVICE_KEY }), ...harborOptions });
+
+  if (cmd === 'connect' && !sub) {
+    const h = harbor();
+    const grant = await h.connect({ force });
+    const url = grant.verification_uri_complete ?? grant.verification_uri;
+    print(`To connect this Mac to Harbor, open\n\n  ${url}\n\nand approve code ${grant.user_code}. Waiting for approval...`,
+      { user_code: grant.user_code, verification_uri: url, expires_at: grant.expires_at });
+    // The enrollment polls on unreferenced timers; keep this foreground
+    // command alive until Harbor answers.
+    const keepAlive = setInterval(() => {}, 60_000);
+    try { await h.waitForApproval(); } finally { clearInterval(keepAlive); }
+    const status = h.status();
+    if (!status.enrolled) throw new Error(`Harbor did not approve this Mac${status.grant?.error ? `: ${status.grant.error}` : ''}`);
+    const seen = await h.checkIn();
+    print(`Connected. Harbor lists this Mac as ${seen.device.name} (${seen.device.id}).`, { connected: true, device: seen.device });
+    return 0;
+  }
+
+  if (cmd === 'harbor' && sub === 'status' && !arg) {
+    const status = harbor().status();
+    print(status.enrolled ? `Connected to ${status.server} as ${status.device_id}` : `Not connected to ${status.server}`, status);
+    return 0;
+  }
+
+  if (cmd === 'harbor' && sub === 'check-in' && !arg) {
+    const seen = await harbor().checkIn();
+    print(`Harbor saw ${seen.device.name} at ${seen.server_time}`, seen);
+    return 0;
+  }
+
+  if (cmd === 'service' && ['install', 'uninstall', 'status'].includes(sub) && !arg) {
+    const result = service[sub]();
+    if (sub === 'install') {
+      print(`HQ runs as ${result.account} (job ${result.label}, home ${result.home}).\n\n`
+        + `As the Mac's admin (the account that owns Homebrew), pair it with Machine:\n\n  ${result.pair.command}\n`, result);
+    } else if (sub === 'uninstall') {
+      print(`Removed ${result.label}. The ${service.ACCOUNT} account and HQ's keys stay.`, result);
+    } else {
+      print(`${result.label}: ${result.state}`, result);
+    }
+    return 0;
+  }
+
+  if (cmd === 'run' && !sub) {
+    const tick = async () => {
+      // A fresh client each time, so `connect --force` from another
+      // process (a new device key) is picked up without a restart.
+      const h = harbor();
+      if (!h.status().enrolled) return;
+      try { await h.checkIn(); } catch (e) { console.error(`agent-bot-hq: Harbor check-in failed: ${e.message}`); }
+    };
+    await tick();
+    const timer = setInterval(tick, CHECK_IN_MS);
+    await new Promise((resolve) => {
+      for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, resolve);
+    });
+    clearInterval(timer);
+    return 0;
+  }
+
+  out(USAGE);
+  return cmd === undefined || cmd === 'help' || cmd === '--help' ? 0 : 2;
+}
+
+// Run when started as a program, also from a path with spaces or a symlink.
+const isMain = () => {
+  try { return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]); } catch { return false; }
+};
+
+if (isMain()) {
+  run(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => {
+    const diagnostic = e instanceof MachineRefused ? e.diagnostic : undefined;
+    if (process.argv.includes('--json')) console.log(JSON.stringify({ error: e.message, diagnostic }));
+    else console.error(`agent-bot-hq: ${e.message}`);
+    process.exitCode = 1;
+  });
+}

@@ -1,0 +1,80 @@
+name: HQ core with Machine
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  homebrew:
+    name: HQ asks Machine for a Homebrew install (macOS)
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      MACHINE_REVISION: 72b1adc353964cf61ac12c57995d62372cc1b92d
+    steps:
+      - name: Check out the event revision
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git fetch -q --no-tags --depth=1 "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+      - name: Fetch the pinned Machine source
+        run: |
+          machine="$RUNNER_TEMP/machine"
+          git init -q "$machine"
+          git -C "$machine" fetch -q --no-tags --depth=1 https://github.com/true-line/agent-bot-machine.git "$MACHINE_REVISION"
+          git -C "$machine" checkout -q --detach FETCH_HEAD
+      - name: Install Machine's Go toolchain
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: ${{ runner.temp }}/machine/go.mod
+          cache: false
+      - name: Build managed-machine
+        working-directory: ${{ runner.temp }}/machine
+        run: go build -o "$RUNNER_TEMP/managed-machine" ./cmd/managed-machine
+      - name: Pair HQ with Machine and install a formula through it
+        env:
+          AGENT_BOT_MACHINE_BIN: ${{ runner.temp }}/managed-machine
+          AGENT_BOT_INTEROP_FORMULA: hello
+          AGENT_BOT_INTEROP_REQUIRE_INSTALL: '1'
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          brew uninstall --force hello >/dev/null 2>&1 || true
+          node --test tests/core-machine-interop.test.mjs
+          brew list --versions hello
+  service:
+    name: HQ runs as its service account and installs through Machine (macOS)
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      MACHINE_REVISION: 72b1adc353964cf61ac12c57995d62372cc1b92d
+    steps:
+      - name: Check out the event revision
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git fetch -q --no-tags --depth=1 "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+      - name: Fetch the pinned Machine source
+        run: |
+          machine="$RUNNER_TEMP/machine"
+          git init -q "$machine"
+          git -C "$machine" fetch -q --no-tags --depth=1 https://github.com/true-line/agent-bot-machine.git "$MACHINE_REVISION"
+          git -C "$machine" checkout -q --detach FETCH_HEAD
+      - name: Install Machine's Go toolchain
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: ${{ runner.temp }}/machine/go.mod
+          cache: false
+      - name: Build managed-machine
+        working-directory: ${{ runner.temp }}/machine
+        run: go build -o "$RUNNER_TEMP/managed-machine" ./cmd/managed-machine
+      - name: Machine creates _agent-bot-hq, HQ installs as a LaunchDaemon there and asks Machine for an install
+        env:
+          AGENT_BOT_MACHINE_BIN: ${{ runner.temp }}/managed-machine
+          AGENT_BOT_INTEROP_FORMULA: hello
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: tests/macos-service-ci.sh
