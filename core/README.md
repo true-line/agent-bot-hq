@@ -31,6 +31,16 @@ node core/main.mjs brew install ripgrep
 
 `brew install` signs a one-item catalog with HQ's catalog key, hands it to Machine with the `catalog` verb, then asks Machine to `plan` and `apply` it. Machine runs Homebrew as the prefix owner. HQ pins Machine's `daemon.pub` on first contact and refuses replies not signed by it. Add `--json` for machine-readable output.
 
+## Connect to Harbor
+
+```sh
+node core/main.mjs connect
+```
+
+HQ makes a P-256 device key in its home (`signer/device-key.pem`, 0600) and starts Harbor's device-code grant. It prints a link and a code; approve it in Harbor. HQ then checks in once, and Harbor lists the Mac as an active device. `node core/main.mjs run` stays running and checks in every five minutes, which keeps the Mac marked active. `harbor status` and `harbor check-in` do one step each. Set `AGENT_BOT_HARBOR` to use another Harbor than `https://agents.true-line.ai`.
+
+Every reply from Harbor is checked against Harbor's Ed25519 response-signing key pinned in `governance/server-keys.json`. In v1 the device key lives in HQ's own account. Signing it inside Machine (keyd, Secure Enclave) is a later step.
+
 ## Modules
 
 | Module | What it does |
@@ -38,8 +48,9 @@ node core/main.mjs brew install ripgrep
 | `keys.mjs` | HQ's Ed25519 keys as 32-byte seeds in HQ's home |
 | `machine.mjs` | Machine channel client: signed requests, verified replies, the daemon key pin |
 | `catalog.mjs` | The `agent-bot-catalog/1` envelope Machine accepts |
+| `harbor.mjs` | Harbor enrollment and check-in, reusing `hq/enrollment.mjs` and `hq/signer.mjs` |
 | `main.mjs` | The `agent-bot-hq` command |
 
 ## Tests
 
-`tests/core.test.mjs` runs against an in-process fake Machine. `tests/core-machine-interop.test.mjs` runs against a real Machine daemon when `AGENT_BOT_MACHINE_BIN` names a `managed-machine` binary; run it in a throwaway account, because Machine keeps its state in that account's home.
+`tests/core.test.mjs` runs against an in-process fake Machine. `tests/core-machine-interop.test.mjs` runs against a real Machine daemon when `AGENT_BOT_MACHINE_BIN` names a `managed-machine` binary; run it in a throwaway account, because Machine keeps its state in that account's home. `tests/core-harbor-interop.test.mjs` runs against agent-bot's e2e Harbor server when `AGENT_BOT_HARBOR_STATE` names its state file.

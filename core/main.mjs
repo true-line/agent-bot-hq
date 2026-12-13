@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // agent-bot-hq: the v1 HQ core. See core/README.md.
 import { brewItem, catalogDelivery } from './catalog.mjs';
-import { fingerprint, hqHome, loadKey } from './keys.mjs';
+import { createHarbor } from './harbor.mjs';
+import { ensureHome as loadHome, fingerprint, hqHome, loadKey } from './keys.mjs';
 import { channelDir, createMachineClient, MachineRefused } from './machine.mjs';
 
 const USAGE = `usage: agent-bot-hq <command> [--json]
@@ -9,17 +10,25 @@ const USAGE = `usage: agent-bot-hq <command> [--json]
   pair                   show HQ's channel key and the command that pairs it with Machine
   machine status         ask Machine for its status over the signed channel
   brew install FORMULA   ask Machine to install one Homebrew formula
+  connect [--force]      connect this Mac to Harbor; prints a code to approve there
+  harbor status          show whether this Mac is connected to Harbor
+  harbor check-in        call in to Harbor once, so it shows this Mac as active
+  run                    stay running and check in to Harbor every five minutes
 
 HQ keeps its keys in $AGENT_BOT_HQ_HOME (default ~/.agent-bot-hq).
-Machine's channel is found at $AGENT_MACHINE_CHANNEL or the Homebrew prefix.`;
+Machine's channel is found at $AGENT_MACHINE_CHANNEL or the Homebrew prefix.
+Harbor is $AGENT_BOT_HARBOR (default https://agents.true-line.ai).`;
+
+export const CHECK_IN_MS = 5 * 60_000;
 
 export function pairCommand(pub) {
   return `managed-machine daemon pair --client agent-daemon --enroll ${pub.toString('hex')} --fingerprint ${fingerprint(pub)}`;
 }
 
-export async function run(argv, { env = process.env, out = console.log } = {}) {
+export async function run(argv, { env = process.env, out = console.log, harborOptions = {} } = {}) {
   const json = argv.includes('--json');
-  const args = argv.filter((a) => a !== '--json');
+  const force = argv.includes('--force');
+  const args = argv.filter((a) => a !== '--json' && a !== '--force');
   const home = hqHome(env);
   const print = (human, data) => out(json ? JSON.stringify(data) : human);
   const [cmd, sub, arg] = args;
@@ -46,6 +55,49 @@ export async function run(argv, { env = process.env, out = console.log } = {}) {
     const planId = await machine.plan(item.name, 'global');
     const state = await machine.apply(planId);
     print(`Machine installed ${item.formula} (plan ${planId})`, { formula: item.formula, plan: planId, state });
+    return 0;
+  }
+
+  const harbor = () => createHarbor({ home: loadHome(home), ...(env.AGENT_BOT_HARBOR && { server: env.AGENT_BOT_HARBOR }), ...harborOptions });
+
+  if (cmd === 'connect' && !sub) {
+    const h = harbor();
+    const grant = await h.connect({ force });
+    const url = grant.verification_uri_complete ?? grant.verification_uri;
+    print(`To connect this Mac to Harbor, open\n\n  ${url}\n\nand approve code ${grant.user_code}. Waiting for approval...`,
+      { user_code: grant.user_code, verification_uri: url, expires_at: grant.expires_at });
+    await h.waitForApproval();
+    const status = h.status();
+    if (!status.enrolled) throw new Error(`Harbor did not approve this Mac${status.grant?.error ? `: ${status.grant.error}` : ''}`);
+    const seen = await h.checkIn();
+    print(`Connected. Harbor lists this Mac as ${seen.device.name} (${seen.device.id}).`, { connected: true, device: seen.device });
+    return 0;
+  }
+
+  if (cmd === 'harbor' && sub === 'status' && !arg) {
+    const status = harbor().status();
+    print(status.enrolled ? `Connected to ${status.server} as ${status.device_id}` : `Not connected to ${status.server}`, status);
+    return 0;
+  }
+
+  if (cmd === 'harbor' && sub === 'check-in' && !arg) {
+    const seen = await harbor().checkIn();
+    print(`Harbor saw ${seen.device.name} at ${seen.server_time}`, seen);
+    return 0;
+  }
+
+  if (cmd === 'run' && !sub) {
+    const h = harbor();
+    const tick = async () => {
+      if (!h.status().enrolled) return;
+      try { await h.checkIn(); } catch (e) { console.error(`agent-bot-hq: Harbor check-in failed: ${e.message}`); }
+    };
+    await tick();
+    const timer = setInterval(tick, CHECK_IN_MS);
+    await new Promise((resolve) => {
+      for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, resolve);
+    });
+    clearInterval(timer);
     return 0;
   }
 
