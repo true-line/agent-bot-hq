@@ -5,7 +5,7 @@
 // state in ~/.config/agent-machine: run this in a throwaway account. With
 // no Homebrew in the prefix, apply is refused with MM_DAEMON_PROVIDER_MISSING
 // after Machine accepted the catalog and saved the plan; with Homebrew it
-// installs.
+// installs. AGENT_BOT_INTEROP_REQUIRE_INSTALL=1 makes the install required.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync } from 'node:fs';
@@ -38,6 +38,7 @@ test('HQ pairs with a real Machine, reads status and asks for a Homebrew install
       await run(['brew', 'install', formula, '--json'], { env, out });
       assert.equal(JSON.parse(lines.pop()).state, 'applied');
     } catch (e) {
+      if (process.env.AGENT_BOT_INTEROP_REQUIRE_INSTALL === '1') throw e;
       assert.equal(e.diagnostic, 'MM_DAEMON_PROVIDER_MISSING', e.message);
     }
   } finally { daemon.kill(); }
