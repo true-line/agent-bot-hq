@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// agent-bot-hq: the v1 HQ core. See core/README.md.
+// agent-bot-hq: the pilot HQ core. See core/README.md.
 import { brewItem, catalogDelivery } from './catalog.mjs';
 import { createHarbor } from './harbor.mjs';
 import { ensureHome as loadHome, fingerprint, hqHome, loadKey } from './keys.mjs';
@@ -20,7 +20,7 @@ Machine's channel is found at $AGENT_MACHINE_CHANNEL or the Homebrew prefix.
 Harbor is $AGENT_BOT_HARBOR (default https://agents.true-line.ai).
 The Harbor device key is a file in HQ's home. AGENT_BOT_HQ_DEVICE_KEY=machine
 has Machine hold and sign with it instead (needs owner-presence pairing and a
-signed keyd; not part of v1).`;
+signed keyd; not part of the pilot).`;
 
 export const CHECK_IN_MS = 5 * 60_000;
 

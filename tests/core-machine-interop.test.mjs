@@ -1,4 +1,4 @@
-// HQ v1 core against a real Machine daemon. Opt-in: set AGENT_BOT_MACHINE_BIN
+// HQ pilot core against a real Machine daemon. Opt-in: set AGENT_BOT_MACHINE_BIN
 // to a managed-machine binary built from true-line/agent-bot-machine. The
 // daemon and HQ run in this account, so the pairing is the legacy file
 // pairing. Machine insists on the account's registered HOME and keeps its

@@ -3,9 +3,9 @@
 // sender-constrained token so Harbor keeps the device marked active.
 //
 // Two places can hold the device key, chosen by `deviceKey`:
-// - 'file' (v1 default): a P-256 key file in HQ's home, which with Machine
+// - 'file' (pilot default): a P-256 key file in HQ's home, which with Machine
 //   installed is HQ's own service account (hq/signer.mjs).
-// - 'machine' (behind a flag, post-v1): Machine signs with a keyd-held
+// - 'machine' (behind a flag, planned for v1): Machine signs with a keyd-held
 //   Secure Enclave key through its hq-device verb (hq/machine-device.mjs,
 //   PDR-0091). It needs Machine's owner-presence pairing and a signed keyd.
 // Enrollment reuses hq/enrollment.mjs either way. Every authenticated reply

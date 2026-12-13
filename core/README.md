@@ -1,8 +1,8 @@
-# HQ v1 core
+# HQ pilot core
 
 The small HQ for step 2 of the [owner statement](https://github.com/true-line/agent-bot-platform/blob/main/docs/00-governance/owner-statement.md): HQ asks Machine for a Homebrew install over the signed local channel, the machine shows in Harbor, and a local UI changes settings. HQ is a pass-through. Machine decides what runs.
 
-This core does not load anything under `hq/`. That tree is the earlier Stage 2a custody design and is not on the v1 path.
+This core does not load anything under `hq/`. That tree is the earlier Stage 2a custody design and is not on the pilot path.
 
 No dependencies; Node 20 or later.
 
@@ -20,7 +20,7 @@ It creates HQ's channel key in `$AGENT_BOT_HQ_HOME` (default `~/.agent-bot-hq`, 
 managed-machine daemon pair --client agent-daemon --enroll <public key> --fingerprint <sha256>
 ```
 
-Machine pins the key and binds it to the `_agent-bot-hq` account when that account exists, so the key is refused from any other account even if copied. This is the only pairing step. The owner-presence approval is post-v1.
+Machine pins the key and binds it to the `_agent-bot-hq` account when that account exists, so the key is refused from any other account even if copied. This is the only pairing step. The owner-presence approval comes in v1.
 
 ## Use Machine
 
@@ -39,7 +39,7 @@ node core/main.mjs connect
 
 HQ makes a P-256 device key in its home (`signer/device-key.pem`, 0600) and starts Harbor's device-code grant. It prints a link and a code; approve it in Harbor. HQ then checks in once, and Harbor lists the Mac as an active device. `node core/main.mjs run` stays running and checks in every five minutes, which keeps the Mac marked active. `harbor status` and `harbor check-in` do one step each. Set `AGENT_BOT_HARBOR` to use another Harbor than `https://agents.true-line.ai`.
 
-Every reply from Harbor is checked against Harbor's Ed25519 response-signing key pinned in `governance/server-keys.json`. In v1 the device key lives in HQ's own account. Machine-held signing (Machine's `hq-device` verb with a keyd Secure Enclave key, PDR-0091) is kept behind a flag: set `AGENT_BOT_HQ_DEVICE_KEY=machine`. It needs Machine's owner-presence pairing and a signed keyd, so it is not part of v1 and is not tested end to end yet.
+Every reply from Harbor is checked against Harbor's Ed25519 response-signing key pinned in `governance/server-keys.json`. In the pilot the device key lives in HQ's own account. Machine-held signing (Machine's `hq-device` verb with a keyd Secure Enclave key, PDR-0091) is kept behind a flag: set `AGENT_BOT_HQ_DEVICE_KEY=machine`. It needs Machine's owner-presence pairing and a signed keyd, so it is not part of the pilot and is not tested end to end yet.
 
 ## Modules
 

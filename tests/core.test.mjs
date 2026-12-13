@@ -1,4 +1,4 @@
-// HQ v1 core: the Machine channel client, the catalog envelope and the CLI,
+// HQ pilot core: the Machine channel client, the catalog envelope and the CLI,
 // against an in-process fake Machine that checks requests the way
 // agent-bot-machine's Gate does.
 import assert from 'node:assert/strict';

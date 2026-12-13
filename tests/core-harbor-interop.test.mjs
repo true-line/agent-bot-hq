@@ -1,4 +1,4 @@
-// HQ v1 core against a real Harbor server. Opt-in: set AGENT_BOT_HARBOR_STATE
+// HQ pilot core against a real Harbor server. Opt-in: set AGENT_BOT_HARBOR_STATE
 // to the state file of agent-bot's e2e browser server, started with
 //   BROWSER_SRV_STATE=/tmp/harbor.json go run -tags e2e ./e2e/browsersrv
 // in true-line/agent-bot. The test enrolls HQ with the device-code grant,
