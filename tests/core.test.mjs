@@ -152,8 +152,8 @@ test('HQ refuses a Machine whose daemon key changed after pinning', async () => 
 test('the LaunchDaemon runs HQ as its service account from root-owned code', async () => {
   const { plist, stableNode, accountHome, ACCOUNT, LABEL } = await import('../core/service.mjs');
   const xml = plist({ node: '/opt/homebrew/opt/node/bin/node', codeDir: '/Library/Application Support/agent-bot-hq', home: '/var/agent-bot-hq' });
-  assert.match(xml, new RegExp(`<key>Label</key><string>${LABEL.replace(/\./g, '\\.')}</string>`));
-  assert.match(xml, new RegExp(`<key>UserName</key><string>${ACCOUNT}</string>`));
+  assert.ok(xml.includes(`<key>Label</key><string>${LABEL}</string>`));
+  assert.ok(xml.includes(`<key>UserName</key><string>${ACCOUNT}</string>`));
   assert.match(xml, /<string>\/Library\/Application Support\/agent-bot-hq\/core\/main\.mjs<\/string>\s*<string>run<\/string>/);
   assert.match(xml, /<key>HOME<\/key><string>\/var\/agent-bot-hq<\/string>/);
   assert.match(plist({ node: '/n', home: '/h', env: { A: 'x&<y>' } }), /<key>A<\/key><string>x&amp;&lt;y&gt;<\/string>/);
