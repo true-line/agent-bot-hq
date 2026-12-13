@@ -1,0 +1,65 @@
+#!/bin/bash
+# Disposable macOS runner only: Machine creates the _agent-bot-hq account,
+# HQ installs itself as a LaunchDaemon in it, the admin pairs it, and HQ in
+# its service account asks Machine for a Homebrew install. Needs
+# AGENT_BOT_MACHINE_BIN, Homebrew owned by this account, and sudo.
+set -euo pipefail
+[[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || { echo 'expected a disposable runner' >&2; exit 1; }
+MM="$AGENT_BOT_MACHINE_BIN"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+FORMULA="${AGENT_BOT_INTEROP_FORMULA:-hello}"
+LABEL=ai.true-line.agent-bot-hq-core
+CODE='/Library/Application Support/agent-bot-hq'
+step() { echo "--- $*"; }
+
+step 'Machine daemon on the Homebrew prefix channel'
+"$MM" daemon run >"$RUNNER_TEMP/machine.log" 2>&1 &
+DAEMON=$!
+trap 'kill $DAEMON 2>/dev/null || true; sudo launchctl bootout system/$LABEL 2>/dev/null || true; cat "$RUNNER_TEMP/machine.log" || true' EXIT
+for _ in $(seq 50); do [[ -S /opt/homebrew/var/agent-machine/daemon.sock ]] && break; sleep 0.1; done
+[[ -S /opt/homebrew/var/agent-machine/daemon.sock ]]
+
+step 'HQ refuses to install before Machine created its account'
+if sudo node "$ROOT/core/main.mjs" service install 2>"$RUNNER_TEMP/err"; then exit 1; fi
+grep -q 'members apply <plan-id> --admin' "$RUNNER_TEMP/err"
+
+step 'Machine creates _agent-bot-hq: one plan, one admin sudo apply'
+PLAN="$("$MM" members plan --json | tee /dev/stderr | jq -r '.. | .plan_id? // empty' | head -1)"
+[[ -n "$PLAN" ]]
+sudo "$MM" members apply "$PLAN" --admin --json
+HOME_DIR="$(dscl . -read /Users/_agent-bot-hq NFSHomeDirectory | awk '{print $2}')"
+echo "account home $HOME_DIR"
+
+step 'HQ installs itself as a LaunchDaemon in that account'
+OUT="$(sudo node "$ROOT/core/main.mjs" service install --json)"
+echo "$OUT" | jq .
+[[ "$(stat -f %Su "$CODE/core/main.mjs")" == root ]]
+! sudo -u _agent-bot-hq test -w "$CODE/core/main.mjs"
+[[ "$(sudo stat -f '%Su %Lp' "$HOME_DIR/.agent-bot-hq/channel.key")" == '_agent-bot-hq 600' ]]
+
+step 'The admin pairs it: Machine binds the key to _agent-bot-hq'
+PAIR="$(echo "$OUT" | jq -r .pair.command)"
+"$MM" ${PAIR#managed-machine }
+
+step 'The service is running'
+for _ in $(seq 30); do sudo launchctl print "system/$LABEL" | grep -q 'state = running' && break; sleep 1; done
+sudo launchctl print "system/$LABEL" | grep -E 'state =|pid ='
+node "$ROOT/core/main.mjs" service status --json | jq -e '.state == "running"'
+
+step 'HQ, as its service account, asks Machine for a Homebrew install'
+NODE="$(echo "$OUT" | jq -r .node)"
+as_hq() { sudo -u _agent-bot-hq /usr/bin/env -i HOME="$HOME_DIR" PATH=/usr/bin:/bin "$NODE" "$CODE/core/main.mjs" "$@"; }
+( cd / && as_hq machine status --json ) | jq -e '.machine.state == "reported"'
+brew uninstall --force "$FORMULA" >/dev/null 2>&1 || true
+( cd / && as_hq brew install "$FORMULA" --json ) | jq -e '.state == "applied"'
+brew list --versions "$FORMULA"
+
+step 'An HQ key Machine has not paired is refused'
+if "$NODE" "$ROOT/core/main.mjs" machine status --json >/dev/null 2>&1; then echo 'unpaired account reached Machine' >&2; exit 1; fi
+
+step 'Uninstall removes the job and code, keeps the account and keys'
+sudo node "$ROOT/core/main.mjs" service uninstall --json
+! sudo launchctl print "system/$LABEL" >/dev/null 2>&1
+[[ ! -e "$CODE" && ! -e "/Library/LaunchDaemons/$LABEL.plist" ]]
+sudo test -f "$HOME_DIR/.agent-bot-hq/channel.key"
+echo 'PASS'

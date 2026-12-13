@@ -41,11 +41,24 @@ HQ makes a P-256 device key in its home (`signer/device-key.pem`, 0600) and star
 
 Every reply from Harbor is checked against Harbor's Ed25519 response-signing key pinned in `governance/server-keys.json`. In the pilot the device key lives in HQ's own account. Machine-held signing (Machine's `hq-device` verb with a keyd Secure Enclave key, PDR-0091) is kept behind a flag: set `AGENT_BOT_HQ_DEVICE_KEY=machine`. It needs Machine's owner-presence pairing and a signed keyd, so it is not part of the pilot and is not tested end to end yet.
 
+## Run as a service (macOS)
+
+With Machine installed, HQ runs as a LaunchDaemon in its own `_agent-bot-hq` account. Machine creates the account; the Mac's admin (the account that owns Homebrew) approves it by running the apply with sudo:
+
+```sh
+managed-machine members plan
+sudo managed-machine members apply <plan-id> --admin
+sudo agent-bot-hq service install
+```
+
+`service install` copies HQ's code to `/Library/Application Support/agent-bot-hq` (owned by root, so the service account can't change it), makes HQ's channel key in the account's home, starts the job `ai.true-line.agent-bot-hq-core`, and prints the `managed-machine daemon pair` command for the admin to run. `service status` shows the job, and `sudo agent-bot-hq service uninstall` removes the job and code but keeps the account and keys. To run an HQ command as the service account, use `sudo -u _agent-bot-hq -H agent-bot-hq <command>`.
+
 ## Modules
 
 | Module | What it does |
 |---|---|
 | `keys.mjs` | HQ's Ed25519 keys as 32-byte seeds in HQ's home |
+| `service.mjs` | The macOS LaunchDaemon install in the `_agent-bot-hq` account |
 | `machine.mjs` | Machine channel client: signed requests, verified replies, the daemon key pin |
 | `catalog.mjs` | The `agent-bot-catalog/1` envelope Machine accepts |
 | `harbor.mjs` | Harbor enrollment and check-in, reusing `hq/enrollment.mjs` and `hq/signer.mjs` |

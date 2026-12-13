@@ -4,6 +4,7 @@ import { brewItem, catalogDelivery } from './catalog.mjs';
 import { createHarbor } from './harbor.mjs';
 import { ensureHome as loadHome, fingerprint, hqHome, loadKey } from './keys.mjs';
 import { channelDir, createMachineClient, MachineRefused } from './machine.mjs';
+import * as service from './service.mjs';
 
 const USAGE = `usage: agent-bot-hq <command> [--json]
 
@@ -14,6 +15,9 @@ const USAGE = `usage: agent-bot-hq <command> [--json]
   harbor status          show whether this Mac is connected to Harbor
   harbor check-in        call in to Harbor once, so it shows this Mac as active
   run                    stay running and check in to Harbor every five minutes
+  service install        (macOS, sudo) run HQ as a LaunchDaemon in the _agent-bot-hq account
+  service uninstall      (macOS, sudo) remove that LaunchDaemon; the account and keys stay
+  service status         show whether the LaunchDaemon is installed and running
 
 HQ keeps its keys in $AGENT_BOT_HQ_HOME (default ~/.agent-bot-hq).
 Machine's channel is found at $AGENT_MACHINE_CHANNEL or the Homebrew prefix.
@@ -87,6 +91,19 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
   if (cmd === 'harbor' && sub === 'check-in' && !arg) {
     const seen = await harbor().checkIn();
     print(`Harbor saw ${seen.device.name} at ${seen.server_time}`, seen);
+    return 0;
+  }
+
+  if (cmd === 'service' && ['install', 'uninstall', 'status'].includes(sub) && !arg) {
+    const result = service[sub]();
+    if (sub === 'install') {
+      print(`HQ runs as ${result.account} (job ${result.label}, home ${result.home}).\n\n`
+        + `As the Mac's admin (the account that owns Homebrew), pair it with Machine:\n\n  ${result.pair.command}\n`, result);
+    } else if (sub === 'uninstall') {
+      print(`Removed ${result.label}. The ${service.ACCOUNT} account and HQ's keys stay.`, result);
+    } else {
+      print(`${result.label}: ${result.state}`, result);
+    }
     return 0;
   }
 
