@@ -12,15 +12,21 @@ LABEL=ai.true-line.agent-bot-hq-core
 CODE='/Library/Application Support/agent-bot-hq'
 step() { echo "--- $*"; }
 
+step 'Homebrew Node, which the service account can run'
+brew list node >/dev/null 2>&1 || brew install node
+NODE_BIN=/opt/homebrew/bin/node
+node() { "$NODE_BIN" "$@"; }
+"$NODE_BIN" --version
+
 step 'Machine daemon on the Homebrew prefix channel'
 "$MM" daemon run >"$RUNNER_TEMP/machine.log" 2>&1 &
 DAEMON=$!
-trap 'kill $DAEMON 2>/dev/null || true; sudo launchctl bootout system/$LABEL 2>/dev/null || true; cat "$RUNNER_TEMP/machine.log" || true' EXIT
+trap 'kill $DAEMON 2>/dev/null || true; sudo launchctl bootout system/$LABEL 2>/dev/null || true; cat "$RUNNER_TEMP/machine.log" || true; sudo cat /var/agent-bot-hq/hq.log 2>/dev/null || true' EXIT
 for _ in $(seq 50); do [[ -S /opt/homebrew/var/agent-machine/daemon.sock ]] && break; sleep 0.1; done
 [[ -S /opt/homebrew/var/agent-machine/daemon.sock ]]
 
 step 'HQ refuses to install before Machine created its account'
-if sudo node "$ROOT/core/main.mjs" service install 2>"$RUNNER_TEMP/err"; then exit 1; fi
+if sudo "$NODE_BIN" "$ROOT/core/main.mjs" service install 2>"$RUNNER_TEMP/err"; then exit 1; fi
 grep -q 'members apply <plan-id> --admin' "$RUNNER_TEMP/err"
 
 step 'Machine creates _agent-bot-hq: one plan, one admin sudo apply'
@@ -31,7 +37,7 @@ HOME_DIR="$(dscl . -read /Users/_agent-bot-hq NFSHomeDirectory | awk '{print $2}
 echo "account home $HOME_DIR"
 
 step 'HQ installs itself as a LaunchDaemon in that account'
-OUT="$(sudo node "$ROOT/core/main.mjs" service install --json)"
+OUT="$(sudo "$NODE_BIN" "$ROOT/core/main.mjs" service install --json)" || { echo "$OUT"; sudo ls -la "$HOME_DIR"; exit 1; }
 echo "$OUT" | jq .
 [[ "$(stat -f %Su "$CODE/core/main.mjs")" == root ]]
 ! sudo -u _agent-bot-hq test -w "$CODE/core/main.mjs"
@@ -58,7 +64,7 @@ step 'An HQ key Machine has not paired is refused'
 if "$NODE" "$ROOT/core/main.mjs" machine status --json >/dev/null 2>&1; then echo 'unpaired account reached Machine' >&2; exit 1; fi
 
 step 'Uninstall removes the job and code, keeps the account and keys'
-sudo node "$ROOT/core/main.mjs" service uninstall --json
+sudo "$NODE_BIN" "$ROOT/core/main.mjs" service uninstall --json
 ! sudo launchctl print "system/$LABEL" >/dev/null 2>&1
 [[ ! -e "$CODE" && ! -e "/Library/LaunchDaemons/$LABEL.plist" ]]
 sudo test -f "$HOME_DIR/.agent-bot-hq/channel.key"

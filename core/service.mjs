@@ -105,6 +105,11 @@ export function install({ codeDir = CODE_DIR, env = {} } = {}) {
   const uid = Number(execFileSync('/usr/bin/id', ['-u', ACCOUNT], { encoding: 'utf8' }).trim());
   if (st.uid !== uid || (st.mode & 0o077) !== 0) throw new Error(`${home} is not private to ${ACCOUNT}`);
   const node = stableNode();
+  try {
+    execFileSync('/usr/bin/sudo', ['-u', ACCOUNT, node, '--version'], { stdio: 'ignore', cwd: '/' });
+  } catch {
+    throw new Error(`${ACCOUNT} cannot run ${node}. Install Node with Homebrew (brew install node) and run this with that node`);
+  }
   try { execFileSync('/bin/launchctl', ['bootout', `system/${LABEL}`], { stdio: 'ignore' }); } catch { /* not loaded */ }
   copyCode(codeDir);
   // HQ makes its channel key in its own home, as its own account.
