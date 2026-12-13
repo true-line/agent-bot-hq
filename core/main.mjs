@@ -17,7 +17,10 @@ const USAGE = `usage: agent-bot-hq <command> [--json]
 
 HQ keeps its keys in $AGENT_BOT_HQ_HOME (default ~/.agent-bot-hq).
 Machine's channel is found at $AGENT_MACHINE_CHANNEL or the Homebrew prefix.
-Harbor is $AGENT_BOT_HARBOR (default https://agents.true-line.ai).`;
+Harbor is $AGENT_BOT_HARBOR (default https://agents.true-line.ai).
+The Harbor device key is a file in HQ's home. AGENT_BOT_HQ_DEVICE_KEY=machine
+has Machine hold and sign with it instead (needs owner-presence pairing and a
+signed keyd; not part of v1).`;
 
 export const CHECK_IN_MS = 5 * 60_000;
 
@@ -58,7 +61,8 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
     return 0;
   }
 
-  const harbor = () => createHarbor({ home: loadHome(home), ...(env.AGENT_BOT_HARBOR && { server: env.AGENT_BOT_HARBOR }), ...harborOptions });
+  const harbor = () => createHarbor({ home: loadHome(home), ...(env.AGENT_BOT_HARBOR && { server: env.AGENT_BOT_HARBOR }),
+    ...(env.AGENT_BOT_HQ_DEVICE_KEY && { deviceKey: env.AGENT_BOT_HQ_DEVICE_KEY }), ...harborOptions });
 
   if (cmd === 'connect' && !sub) {
     const h = harbor();

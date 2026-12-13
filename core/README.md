@@ -39,7 +39,7 @@ node core/main.mjs connect
 
 HQ makes a P-256 device key in its home (`signer/device-key.pem`, 0600) and starts Harbor's device-code grant. It prints a link and a code; approve it in Harbor. HQ then checks in once, and Harbor lists the Mac as an active device. `node core/main.mjs run` stays running and checks in every five minutes, which keeps the Mac marked active. `harbor status` and `harbor check-in` do one step each. Set `AGENT_BOT_HARBOR` to use another Harbor than `https://agents.true-line.ai`.
 
-Every reply from Harbor is checked against Harbor's Ed25519 response-signing key pinned in `governance/server-keys.json`. In v1 the device key lives in HQ's own account. Signing it inside Machine (keyd, Secure Enclave) is a later step.
+Every reply from Harbor is checked against Harbor's Ed25519 response-signing key pinned in `governance/server-keys.json`. In v1 the device key lives in HQ's own account. Machine-held signing (Machine's `hq-device` verb with a keyd Secure Enclave key, PDR-0091) is kept behind a flag: set `AGENT_BOT_HQ_DEVICE_KEY=machine`. It needs Machine's owner-presence pairing and a signed keyd, so it is not part of v1 and is not tested end to end yet.
 
 ## Modules
 

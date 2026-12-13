@@ -2,15 +2,21 @@
 // device with the device-code grant, then calls in with a short-lived
 // sender-constrained token so Harbor keeps the device marked active.
 //
-// The device key is a P-256 key file in HQ's home (v1: HQ's own service
-// account; a Machine-held key is post-v1). Enrollment reuses hq/enrollment.mjs
-// and hq/signer.mjs. Every authenticated reply must carry Harbor's Ed25519
-// signature over its status, body digest and this request's nonce, checked
-// against the release pin in governance/server-keys.json.
+// Two places can hold the device key, chosen by `deviceKey`:
+// - 'file' (v1 default): a P-256 key file in HQ's home, which with Machine
+//   installed is HQ's own service account (hq/signer.mjs).
+// - 'machine' (behind a flag, post-v1): Machine signs with a keyd-held
+//   Secure Enclave key through its hq-device verb (hq/machine-device.mjs,
+//   PDR-0091). It needs Machine's owner-presence pairing and a signed keyd.
+// Enrollment reuses hq/enrollment.mjs either way. Every authenticated reply
+// must carry Harbor's Ed25519 signature over its status, body digest and this
+// request's nonce, checked against the release pin in
+// governance/server-keys.json.
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto';
 import { join } from 'node:path';
 import { createEnrollment, DEFAULT_IDENTITY_SERVICE, GRANT_JWT_BEARER } from '../hq/enrollment.mjs';
-import { releaseServerKeys, signatureBytes } from '../hq/identity-service.mjs';
+import { createIdentityService, releaseServerKeys, signatureBytes } from '../hq/identity-service.mjs';
+import { createMachineSigner } from '../hq/machine-device.mjs';
 import { createSigner, softwareKeyBackend } from '../hq/signer.mjs';
 
 export const HQ_HARNESS = 'agent-bot-hq';
@@ -19,7 +25,43 @@ const TIMEOUT_MS = 20_000;
 const MAX_BODY = 256 * 1024;
 const b64url = (v) => Buffer.from(v).toString('base64url');
 
-export function createHarbor({ home, server = DEFAULT_IDENTITY_SERVICE, fetchImpl = globalThis.fetch,
+export const DEVICE_KEYS = Object.freeze(['file', 'machine']);
+
+export function createHarbor({ deviceKey = 'file', ...options } = {}) {
+  if (!DEVICE_KEYS.includes(deviceKey)) throw new Error(`device key must be one of ${DEVICE_KEYS.join(', ')}`);
+  return deviceKey === 'machine' ? createMachineHeldHarbor(options) : createFileKeyHarbor(options);
+}
+
+// The Machine-held device key. HQ still does all network exchange; Machine
+// signs the enrollment proof, binds the receipt and signs each DPoP proof.
+function createMachineHeldHarbor({ home, server = DEFAULT_IDENTITY_SERVICE, fetchImpl = globalThis.fetch,
+  keySet, clock = { now: () => Date.now() }, sleep } = {}) {
+  const signer = createMachineSigner({ home, clock,
+    enrollment: (s) => createEnrollment({ home, signer: s, server, fetchImpl, clock, ...(sleep && { sleep }) }) });
+  const identity = () => createIdentityService({ server, enrollment: signer.enrollment, custody: signer.custody,
+    fetchImpl, clock, ...(keySet && { keySet }) });
+  return {
+    server,
+    deviceKey: 'machine',
+    connect: ({ force = false, deviceName } = {}) =>
+      signer.enroll({ harnesses: [HQ_HARNESS], force, ...(deviceName && { device_name: deviceName }) }),
+    waitForApproval: () => signer.enrollment.settled(),
+    status() {
+      const p = signer.enrollment.progress();
+      return { server, deviceKey: 'machine', enrolled: Boolean(p.device_id) && !p.revoked_at, ...p };
+    },
+    async checkIn() {
+      const link = identity();
+      try {
+        const out = await link.call('GET', WHOAMI);
+        if (out.status !== 200 || typeof out.body?.device?.id !== 'string') throw new Error(`Harbor check-in failed: HTTP ${out.status}`);
+        return { device: out.body.device, server_time: out.body.server_time };
+      } finally { link.close(); }
+    },
+  };
+}
+
+function createFileKeyHarbor({ home, server = DEFAULT_IDENTITY_SERVICE, fetchImpl = globalThis.fetch,
   keySet, clock = { now: () => Date.now() }, sleep } = {}) {
   const signer = createSigner({ home, backend: softwareKeyBackend({ dir: join(home, 'signer') }), clock });
   const enrollment = createEnrollment({ home, signer, server, fetchImpl, clock, ...(sleep && { sleep }) });
@@ -79,6 +121,7 @@ export function createHarbor({ home, server = DEFAULT_IDENTITY_SERVICE, fetchImp
 
   return {
     server,
+    deviceKey: 'file',
     // Starts the grant and returns the code the owner approves in Harbor.
     async connect({ force = false, deviceName } = {}) {
       ensureKey();
@@ -88,7 +131,7 @@ export function createHarbor({ home, server = DEFAULT_IDENTITY_SERVICE, fetchImp
     waitForApproval: () => enrollment.settled(),
     status() {
       const p = enrollment.progress();
-      return { server, enrolled: Boolean(p.device_id) && !p.revoked_at, ...p };
+      return { server, deviceKey: 'file', enrolled: Boolean(p.device_id) && !p.revoked_at, ...p };
     },
     // Calls in to Harbor. Harbor updates the device's last_seen on every
     // authenticated daemon call, which is what shows the Mac as active.

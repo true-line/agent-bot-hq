@@ -3,7 +3,8 @@
 //   BROWSER_SRV_STATE=/tmp/harbor.json go run -tags e2e ./e2e/browsersrv
 // in true-line/agent-bot. The test enrolls HQ with the device-code grant,
 // approves the code as the signed-in owner, checks in, and looks for the
-// Mac on Harbor's device list.
+// Mac on Harbor's device list. The server's clock is fixed when it starts,
+// so start it shortly before the test.
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
