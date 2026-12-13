@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 // agent-bot-hq: the pilot HQ core. See core/README.md.
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { brewItem, catalogDelivery } from './catalog.mjs';
 import { createHarbor } from './harbor.mjs';
 import { ensureHome as loadHome, fingerprint, hqHome, loadKey } from './keys.mjs';
@@ -126,7 +128,12 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
   return cmd === undefined || cmd === 'help' || cmd === '--help' ? 0 : 2;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Run when started as a program, also from a path with spaces or a symlink.
+const isMain = () => {
+  try { return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]); } catch { return false; }
+};
+
+if (isMain()) {
   run(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => {
     const diagnostic = e instanceof MachineRefused ? e.diagnostic : undefined;
     if (process.argv.includes('--json')) console.log(JSON.stringify({ error: e.message, diagnostic }));

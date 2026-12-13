@@ -164,6 +164,16 @@ test('the LaunchDaemon runs HQ as its service account from root-owned code', asy
   assert.equal(accountHome('_x', () => { throw new Error('eDSRecordNotFound'); }), null);
 });
 
+test('the CLI runs from a path with a space, as the LaunchDaemon install puts it', async () => {
+  const { cpSync } = await import('node:fs');
+  const { execFileSync } = await import('node:child_process');
+  const root = join(mkdtempSync(join(tmpdir(), 'hq-')), 'Application Support');
+  for (const part of ['core', 'hq', 'sdk', 'governance', 'package.json']) cpSync(new URL(`../${part}`, import.meta.url), join(root, part), { recursive: true });
+  const out = execFileSync(process.execPath, [join(root, 'core', 'main.mjs'), 'pair', '--json'],
+    { encoding: 'utf8', env: { AGENT_BOT_HQ_HOME: join(root, 'home'), PATH: process.env.PATH } });
+  assert.match(JSON.parse(out).command, /^managed-machine daemon pair /);
+});
+
 test('an unpaired HQ gets Machine signed refusal', async () => {
   const dir = tmp();
   const home = join(dir, 'hq');
