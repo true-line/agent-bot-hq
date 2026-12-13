@@ -11,7 +11,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 20
     env:
-      MACHINE_REVISION: 96077d4297ee044ebb711157b2a5d37369167208
+      MACHINE_REVISION: 52344c700fc57e3f4d4e7bb4ed0b6db0ab5e5b67
     steps:
       - name: Check out the event revision
         env:
@@ -49,7 +49,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 20
     env:
-      MACHINE_REVISION: 96077d4297ee044ebb711157b2a5d37369167208
+      MACHINE_REVISION: 52344c700fc57e3f4d4e7bb4ed0b6db0ab5e5b67
     steps:
       - name: Check out the event revision
         env:

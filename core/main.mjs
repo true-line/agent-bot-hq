@@ -13,6 +13,9 @@ const USAGE = `usage: agent-bot-hq <command> [--json]
   pair                   show HQ's channel key and the command that pairs it with Machine
   machine status         ask Machine for its status over the signed channel
   brew install FORMULA   ask Machine to install one Homebrew formula
+  defaults read DOMAIN KEY            read one macOS user default through Machine
+  defaults write DOMAIN KEY TYPE VAL  write one (TYPE is bool, int, float or string)
+  ui [--port N]          serve the local UI on 127.0.0.1 and print its one-time sign-in link
   connect [--force]      connect this Mac to Harbor; prints a code to approve there
   harbor status          show whether this Mac is connected to Harbor
   harbor check-in        call in to Harbor once, so it shows this Mac as active
@@ -64,6 +67,24 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
     const planId = await machine.plan(item.name, 'global');
     const state = await machine.apply(planId);
     print(`Machine installed ${item.formula} (plan ${planId})`, { formula: item.formula, plan: planId, state });
+    return 0;
+  }
+
+  if (cmd === 'defaults' && (sub === 'read' && args.length === 4 || sub === 'write' && args.length === 6)) {
+    const machine = createMachineClient({ home, key: loadKey(home, 'channel'), dir: channelDir(env) });
+    const [, , domain, key, type, value] = args;
+    const got = await machine.defaults(domain, key, sub === 'write' ? { type, value } : undefined);
+    print(got.exists ? `${domain} ${key} = ${got.value} (${got.type})` : `${domain} ${key} is not set`, got);
+    return 0;
+  }
+
+  if (cmd === 'ui' && (!sub || sub === '--port')) {
+    const { startUi } = await import('./ui.mjs');
+    const i = argv.indexOf('--port');
+    const ui = await startUi({ home, env, port: i >= 0 ? Number(argv[i + 1]) : Number(env.AGENT_BOT_HQ_UI_PORT ?? 8093) });
+    print(`HQ's local UI: ${ui.signInUrl}\n(one-time link; it works once, from this Mac)`, { url: ui.url, sign_in_url: ui.signInUrl });
+    await new Promise((resolve) => { for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, resolve); });
+    await ui.close();
     return 0;
   }
 

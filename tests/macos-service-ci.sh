@@ -60,6 +60,12 @@ brew uninstall --force "$FORMULA" >/dev/null 2>&1 || true
 ( cd / && as_hq brew install "$FORMULA" --json ) | jq -e '.state == "applied"'
 brew list --versions "$FORMULA"
 
+step 'HQ, as its service account, writes and reads one default through Machine'
+( cd / && as_hq defaults write ai.true-line.agent-bot-hq.ci Probe string "set by HQ" --json ) | jq -e '.state == "written" and .value == "set by HQ"'
+[[ "$(defaults read ai.true-line.agent-bot-hq.ci Probe)" == 'set by HQ' ]]
+( cd / && as_hq defaults read ai.true-line.agent-bot-hq.ci Probe --json ) | jq -e '.exists and .type == "string"'
+defaults delete ai.true-line.agent-bot-hq.ci
+
 step 'An HQ key Machine has not paired is refused'
 if "$NODE" "$ROOT/core/main.mjs" machine status --json >/dev/null 2>&1; then echo 'unpaired account reached Machine' >&2; exit 1; fi
 

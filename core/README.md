@@ -53,11 +53,25 @@ sudo agent-bot-hq service install
 
 `service install` copies HQ's code to `/Library/Application Support/agent-bot-hq` (owned by root, so the service account can't change it), makes HQ's channel key in the account's home, starts the job `ai.true-line.agent-bot-hq-core`, and prints the `managed-machine daemon pair` command for the admin to run. `service status` shows the job, and `sudo agent-bot-hq service uninstall` removes the job and code but keeps the account and keys. To run an HQ command as the service account, use `sudo -u _agent-bot-hq -H agent-bot-hq <command>`.
 
+## Local UI
+
+`agent-bot-hq ui` serves HQ's local UI on `127.0.0.1:8093` (`--port` or `AGENT_BOT_HQ_UI_PORT` to change) and prints a one-time sign-in link. The UI is the Harbor web app built with the `hq` feature tag; point `AGENT_BOT_HQ_UI_DIR` at that build. Its HQ API:
+
+| Route | What it does |
+|---|---|
+| `GET /api/web/session` | The session's CSRF token and `surface: "hq"` |
+| `GET /api/web/devices` | This Mac, and whether Machine answers |
+| `GET /api/hq/settings/defaults?domain=&key=` | Read one macOS user default through Machine |
+| `POST /api/hq/settings/defaults` | Write one: `{domain, key, type, value}`, type `bool`, `int`, `float` or `string` |
+
+Only Host `127.0.0.1` or `localhost` on that port is answered. The API needs the session cookie from the sign-in link, and writes also need the CSRF token and a same-origin `Origin`. The same settings are on the command line: `agent-bot-hq defaults read DOMAIN KEY` and `agent-bot-hq defaults write DOMAIN KEY TYPE VALUE`. Machine writes them for the account it runs as.
+
 ## Modules
 
 | Module | What it does |
 |---|---|
 | `keys.mjs` | HQ's Ed25519 keys as 32-byte seeds in HQ's home |
+| `ui.mjs` | The local UI server and its HQ API |
 | `service.mjs` | The macOS LaunchDaemon install in the `_agent-bot-hq` account |
 | `machine.mjs` | Machine channel client: signed requests, verified replies, the daemon key pin |
 | `catalog.mjs` | The `agent-bot-catalog/1` envelope Machine accepts |

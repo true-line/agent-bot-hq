@@ -159,6 +159,15 @@ export function createMachineClient({ home, key, dir = channelDir(), timeoutMs =
       if (option) fields.option = option;
       return (await call(fields)).message;
     },
+    // One macOS user default of the account Machine runs as. Without value
+    // it reads; with { type, value } (bool, int, float or string) it writes
+    // and reads back. Returns { domain, key, exists, type, value }.
+    async defaults(domain, key, write) {
+      const fields = { verb: 'defaults', name: domain, option: key };
+      if (write) fields.target = `${write.type}:${write.value}`;
+      const r = await call(fields);
+      return { state: r.state, ...(r.body ?? {}) };
+    },
     // A Homebrew install runs inside apply, so it gets a long timeout.
     async apply(planId) {
       return (await call({ verb: 'apply', plan_id: planId }, { timeout: 15 * 60_000 })).state;
