@@ -17,6 +17,7 @@ function fakeMachine() {
     status: async () => ({ state: 'reported' }),
     async defaults(domain, key, write) {
       calls.push([domain, key, write]);
+      if (write?.value === 'unreadable') return { state: 'unconfirmed', domain, key, exists: false, value: '' };
       if (write) store.set(`${domain} ${key}`, write);
       const v = store.get(`${domain} ${key}`);
       return { state: write ? 'written' : 'read', domain, key, exists: !!v, ...(v && { type: v.type, value: v.value }) };
@@ -89,6 +90,8 @@ test('settings read and write one default through Machine; writes need CSRF and 
   assert.deepEqual([w.status, w.json.state, w.json.value], [200, 'written', 'true']);
   assert.deepEqual(machine.calls.at(-1), ['com.apple.dock', 'autohide', { type: 'bool', value: 'true' }]);
   assert.equal(machine.calls.length, 2);
+  const u = await call(port, '/api/hq/settings/defaults', { method: 'POST', headers: { Cookie: cookie, 'X-CSRF-Token': csrf, Origin: origin }, body: { ...body, type: 'string', value: 'unreadable' } });
+  assert.deepEqual([u.status, u.json.error], [502, 'unconfirmed']);
 });
 
 test('the bundle is served with the app shell for client routes and nothing outside it', async (t) => {

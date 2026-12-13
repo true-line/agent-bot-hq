@@ -145,7 +145,10 @@ export async function startUi({ home, env = process.env, port = 8093, machine, d
           if (typeof b?.domain !== 'string' || typeof b?.key !== 'string' || !SETTING_TYPES.has(b?.type) || typeof b?.value !== 'string') {
             return send(res, 400, { error: 'invalid', detail: 'domain, key, type (bool, int, float or string) and value are strings' });
           }
-          return send(res, 200, await m.defaults(b.domain, b.key, { type: b.type, value: b.value }));
+          const got = await m.defaults(b.domain, b.key, { type: b.type, value: b.value });
+          // The write ran but Machine could not read it back: never a confirmed save.
+          if (got.state === 'unconfirmed') return send(res, 502, { error: 'unconfirmed', detail: 'Machine wrote the setting but could not read it back' });
+          return send(res, 200, got);
         }
       }
       return send(res, 404, { error: 'not_found' });

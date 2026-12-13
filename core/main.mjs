@@ -74,6 +74,10 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
     const machine = createMachineClient({ home, key: loadKey(home, 'channel'), dir: channelDir(env) });
     const [, , domain, key, type, value] = args;
     const got = await machine.defaults(domain, key, sub === 'write' ? { type, value } : undefined);
+    if (got.state === 'unconfirmed') {
+      print(`${domain} ${key}: Machine wrote it but could not read it back; run defaults read to check`, got);
+      return 1;
+    }
     print(got.exists ? `${domain} ${key} = ${got.value} (${got.type})` : `${domain} ${key} is not set`, got);
     return 0;
   }
