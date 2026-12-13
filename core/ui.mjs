@@ -7,7 +7,7 @@
 // that rebinds a DNS name to 127.0.0.1 gets nothing), and every write also
 // needs the CSRF token from /api/web/session and a same-origin Origin.
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { hostname, platform } from 'node:os';
 import { extname, join, normalize, sep } from 'node:path';
@@ -34,7 +34,14 @@ export function uiDir(env = process.env) {
   return env.AGENT_BOT_HQ_UI_DIR || fileURLToPath(new URL('../ui/', import.meta.url));
 }
 
-const same = (a, b) => typeof a === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+// Constant-time string compare; byte lengths are checked first, so odd
+// input is a plain mismatch, not a thrown RangeError.
+function same(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
 const token = () => randomBytes(32).toString('base64url');
 
 function cookies(req) {
@@ -75,9 +82,14 @@ function serveStatic(res, dir, path) {
     return send(res, 503, 'HQ is running, but its UI bundle is not installed. Set AGENT_BOT_HQ_UI_DIR to the built Harbor web app (hq surface).\n',
       { 'Content-Type': 'text/plain; charset=utf-8' });
   }
+  // Containment is checked on real paths, so a symlink in the bundle
+  // cannot serve a file from outside it.
+  const root = realpathSync(dir);
   const file = normalize(join(dir, decodeURIComponent(path)));
-  const inside = file.startsWith(dir.endsWith(sep) ? dir : dir + sep);
-  const target = inside && existsSync(file) && statSync(file).isFile() ? file : shell;
+  let real = null;
+  try { real = realpathSync(file); } catch { /* missing: the shell answers */ }
+  const inside = real !== null && real.startsWith(root.endsWith(sep) ? root : root + sep);
+  const target = inside && statSync(real).isFile() ? real : shell;
   send(res, 200, readFileSync(target), { 'Content-Type': TYPES[extname(target)] ?? 'application/octet-stream' });
 }
 

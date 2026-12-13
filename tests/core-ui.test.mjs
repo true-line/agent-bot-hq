@@ -1,7 +1,7 @@
 // HQ's local UI server: one-time sign-in, host and CSRF checks, and the
 // settings API over a fake Machine client.
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -113,4 +113,20 @@ test('without a bundle HQ says so', async (t) => {
   const api = await call(port, '/api/web/session');
   assert.equal(api.status, 401);
   assert.equal(api.headers['content-type'], 'application/json; charset=utf-8');
+});
+
+test('a symlink cannot reach outside the bundle, and odd tokens are a plain 403', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hq-ui-link-'));
+  writeFileSync(join(dir, '_shell.html'), '<!doctype html><title>HQ</title>');
+  const outside = join(mkdtempSync(join(tmpdir(), 'hq-ui-out-')), 'secret.txt');
+  writeFileSync(outside, 'secret');
+  symlinkSync(outside, join(dir, 'leak.txt'));
+  const ui = await startUi({ port: 0, machine: fakeMachine(), dir });
+  t.after(() => ui.close());
+  const port = Number(new URL(ui.url).port);
+  const r = await call(port, '/leak.txt');
+  assert.doesNotMatch(r.text, /secret/);
+  assert.match(r.text, /<title>HQ<\/title>/);
+  const odd = await call(port, `/auth?token=${encodeURIComponent('é'.repeat(43))}`);
+  assert.equal(odd.status, 403);
 });

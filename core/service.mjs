@@ -7,7 +7,7 @@
 // The code is copied to a root-owned directory, so the service account can
 // run it but not change it. HQ's keys live in the account's own home.
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -115,7 +115,9 @@ export function install({ codeDir = CODE_DIR, env = {} } = {}) {
   // HQ makes its channel key in its own home, as its own account.
   const pair = JSON.parse(asAccount(home, node, codeDir, ['pair', '--json']));
   writeFileSync(PLIST, plist({ node, codeDir, home, env }), { mode: 0o644 });
+  // writeFileSync keeps an existing file's mode; set it on a reinstall too.
   execFileSync('/usr/sbin/chown', ['root:wheel', PLIST]);
+  chmodSync(PLIST, 0o644);
   execFileSync('/bin/launchctl', ['bootstrap', 'system', PLIST]);
   return { label: LABEL, account: ACCOUNT, home, code: codeDir, node, plist: PLIST, pair };
 }

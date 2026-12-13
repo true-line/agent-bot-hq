@@ -61,6 +61,21 @@ function createMachineHeldHarbor({ home, server = DEFAULT_IDENTITY_SERVICE, fetc
   };
 }
 
+// Read a reply body, stopping as soon as it passes MAX_BODY.
+async function readCapped(res, path) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of res.body ?? []) {
+    size += chunk.length;
+    if (size > MAX_BODY) {
+      await res.body.cancel?.().catch(() => {});
+      throw new Error(`Harbor answered ${path} with too much data`);
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 function createFileKeyHarbor({ home, server = DEFAULT_IDENTITY_SERVICE, fetchImpl = globalThis.fetch,
   keySet, clock = { now: () => Date.now() }, sleep } = {}) {
   const signer = createSigner({ home, backend: softwareKeyBackend({ dir: join(home, 'signer') }), clock });
@@ -74,8 +89,7 @@ function createFileKeyHarbor({ home, server = DEFAULT_IDENTITY_SERVICE, fetchImp
   // One request whose reply must be signed by a pinned Harbor key for `jti`.
   async function signedRequest(path, init, jti) {
     const res = await fetchImpl(`${server}${path}`, { ...init, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) });
-    const bytes = Buffer.from(await res.arrayBuffer());
-    if (bytes.length > MAX_BODY) throw new Error(`Harbor answered ${path} with too much data`);
+    const bytes = await readCapped(res, path);
     const now = clock.now();
     const key = keys.find((k) => k.kid === res.headers.get('agent-bot-key-id'));
     const sig = res.headers.get('agent-bot-signature') ?? '';
