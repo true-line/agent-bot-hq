@@ -121,7 +121,29 @@ function requireRoot() {
   if (process.getuid() !== 0) throw new Error('run this with sudo');
 }
 
-export function install({ codeDir = CODE_DIR, env = {} } = {}) {
+// The web UI settings a person may set in their shell. The service keeps them
+// in its plist; a later install without them keeps what was saved.
+export function uiSettings(env, saved = {}) {
+  const out = {};
+  for (const name of ['AGENT_BOT_HQ_UI', 'AGENT_BOT_HQ_UI_PORT']) {
+    const value = env[name] ?? saved[name];
+    if (value !== undefined) out[name] = value;
+  }
+  const port = out.AGENT_BOT_HQ_UI_PORT;
+  if (port !== undefined && !(/^\d+$/.test(port) && port >= 1024 && port <= 65535)) {
+    throw new Error(`AGENT_BOT_HQ_UI_PORT must be a port from 1024 to 65535, not "${port}"`);
+  }
+  return out;
+}
+
+function savedEnv() {
+  if (!existsSync(PLIST)) return {};
+  try {
+    return JSON.parse(execFileSync('/usr/bin/plutil', ['-extract', 'EnvironmentVariables', 'json', '-o', '-', PLIST], { encoding: 'utf8' }));
+  } catch { return {}; }
+}
+
+export function install({ codeDir = CODE_DIR, env = uiSettings(process.env, savedEnv()) } = {}) {
   requireRoot();
   const home = accountHome();
   if (!home) {

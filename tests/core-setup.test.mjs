@@ -3,16 +3,17 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { homebrewPackage, plist, untilPackageRemoved } from '../core/service.mjs';
+import { homebrewPackage, plist, uiSettings, untilPackageRemoved } from '../core/service.mjs';
 import { clearHomebrewTraces, field, reason, setup, uninstall } from '../core/setup.mjs';
 
 const MACHINE = '/opt/homebrew/bin/managed-machine';
 const DAEMON = '/Library/LaunchDaemons/dev.qwts.agent-machine.plist';
 
-function mac({ present = [MACHINE], account = false, answer = 'remove', packaged = '/opt/homebrew/opt/agent-bot-hq', statusFailures = 0 } = {}) {
+function mac({ present = [MACHINE], account = false, answer = 'remove', packaged = '/opt/homebrew/opt/agent-bot-hq', statusFailures = 0, env = {} } = {}) {
   const ran = [];
   return {
     ran,
+    env,
     checkCaller() {},
     say() {},
     sleep: async () => {},
@@ -56,6 +57,20 @@ test('setup again only refreshes the service and the pairing', async () => {
   await setup(m);
   assert.equal(m.ran.length, 3);
   assert.match(m.ran[0], /service install/);
+});
+
+test('setup hands the web UI settings to the service through sudo', async () => {
+  const m = mac({ present: [MACHINE, DAEMON], account: true, env: { AGENT_BOT_HQ_UI_PORT: '8100', OTHER: 'x' } });
+  await setup(m);
+  assert.equal(m.ran[0], '/usr/bin/sudo /usr/bin/env AGENT_BOT_HQ_UI_PORT=8100 node hq service install --json');
+});
+
+test('the service keeps saved web UI settings until new ones are given', () => {
+  const saved = { HOME: '/h', AGENT_BOT_HQ_UI: 'off', AGENT_BOT_HQ_UI_PORT: '8100' };
+  assert.deepEqual(uiSettings({}, saved), { AGENT_BOT_HQ_UI: 'off', AGENT_BOT_HQ_UI_PORT: '8100' });
+  assert.deepEqual(uiSettings({ AGENT_BOT_HQ_UI: 'on' }, saved), { AGENT_BOT_HQ_UI: 'on', AGENT_BOT_HQ_UI_PORT: '8100' });
+  assert.deepEqual(uiSettings({}), {});
+  for (const bad of ['', '80', '70000', '8100x']) assert.throws(() => uiSettings({ AGENT_BOT_HQ_UI_PORT: bad }), /must be a port/);
 });
 
 test('setup names the missing Machine package', async () => {

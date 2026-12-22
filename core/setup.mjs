@@ -32,6 +32,7 @@ const real = {
   accountHome: () => service.accountHome(),
   homebrewPackage: () => service.homebrewPackage(),
   clearHomebrewTraces: () => clearHomebrewTraces(),
+  env: process.env,
   checkCaller() {
     if (process.platform !== 'darwin') throw new Error('this command is for macOS');
     if (process.getuid() === 0) throw new Error('run this without sudo; it asks for your password when a step needs it');
@@ -91,7 +92,9 @@ export async function setup(deps = real) {
     deps.exec(SUDO, [MACHINE, 'members', 'apply', plan, '--admin', '--json']);
   }
   deps.say('Installing the HQ service (needs root)');
-  const installed = JSON.parse(deps.exec(SUDO, [...SELF, 'service', 'install', '--json']));
+  // sudo drops the caller's environment, so name the settings to keep.
+  const settings = Object.entries(service.uiSettings(deps.env)).map(([k, v]) => `${k}=${v}`);
+  const installed = JSON.parse(deps.exec(SUDO, [...(settings.length ? ['/usr/bin/env', ...settings] : []), ...SELF, 'service', 'install', '--json']));
   deps.say('Pairing HQ with Machine');
   deps.exec(MACHINE, [...installed.pair.command.split(' ').slice(1), '--json']);
   const status = [SUDO, ['-u', service.ACCOUNT, '/usr/bin/env', '-i', `HOME=${installed.home}`, 'PATH=/usr/bin:/bin',

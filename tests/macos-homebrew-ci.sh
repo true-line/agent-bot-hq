@@ -81,7 +81,11 @@ as_hq brew install hello --json | jq -e '.state == "applied"'
 brew list --versions hello
 
 step 'Setup is safe to run again'
+saved_port() { plutil -extract EnvironmentVariables.AGENT_BOT_HQ_UI_PORT raw /Library/LaunchDaemons/ai.true-line.agent-bot-hq-core.plist; }
+AGENT_BOT_HQ_UI_PORT=8100 "$HQ" setup --json | jq -e '.machine == "reported"'
+[[ "$(saved_port)" == 8100 ]] || fail 'the web UI port was not saved'
 "$HQ" setup --json | jq -e '.machine == "reported"'
+[[ "$(saved_port)" == 8100 ]] || fail 'setup forgot the web UI port'
 
 step 'Removing HQ alone leaves nothing of HQ, and Machine running'
 if echo no | "$HQ" uninstall; then fail 'removed HQ without agreement'; fi
