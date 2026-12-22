@@ -29,7 +29,7 @@ node core/main.mjs machine status
 node core/main.mjs brew install ripgrep
 ```
 
-`brew install` signs a one-item catalog with HQ's catalog key, hands it to Machine with the `catalog` verb, then asks Machine to `plan` and `apply` it. Machine runs Homebrew as the prefix owner. HQ pins Machine's `daemon.pub` on first contact and refuses replies not signed by it. Add `--json` for machine-readable output.
+`brew install` signs a one-item catalog with HQ's catalog key, hands it to Machine with the `catalog` verb, then asks Machine to `plan` and `apply` it. `brew upgrade ripgrep` updates one installed formula the same way, through the item's `upgrade` option. `brew list` shows what is installed and `brew list --refresh` updates Homebrew's index first. Machine runs Homebrew as the prefix owner. HQ pins Machine's `daemon.pub` on first contact and refuses replies not signed by it. Add `--json` for machine-readable output.
 
 ## Connect to Harbor
 
@@ -55,16 +55,25 @@ sudo agent-bot-hq service install
 
 ## Local UI
 
-`agent-bot-hq ui` serves HQ's local UI on `127.0.0.1:8093` (`--port` or `AGENT_BOT_HQ_UI_PORT` to change) and prints a one-time sign-in link. The UI is the Harbor web app built with the `hq` feature tag; point `AGENT_BOT_HQ_UI_DIR` at that build. Its HQ API:
+The HQ service (`run`) serves HQ's local UI on `127.0.0.1:8093` (`AGENT_BOT_HQ_UI_PORT` to change, `AGENT_BOT_HQ_UI=off` to turn it off). `agent-bot-hq ui`, run from your own account, gets a one-time sign-in link from the service and opens it (`--no-open` only prints it). With no service running, the command serves the UI itself.
+
+Every account on the Mac can reach that port, so the service gives a link only to an account that proves who it is, by creating a file the service names in `/private/tmp`. The account Machine runs as (the Homebrew owner), root and HQ's own account are allowed. Links expire after 10 minutes and sessions after 12 hours.
+
+One limit: browsers send a cookie to every port on the same host. If you open a page that another account on this Mac serves on `127.0.0.1`, that server receives HQ's session cookie.
+
+The UI is the Harbor web app built with the `hq` feature tag; point `AGENT_BOT_HQ_UI_DIR` at that build. Its HQ API:
 
 | Route | What it does |
 |---|---|
 | `GET /api/web/session` | The session's CSRF token and `surface: "hq"` |
 | `GET /api/web/devices` | This Mac, and whether Machine answers |
+| `GET /api/hq/packages` | Installed formulae and casks, with newer versions Homebrew knows of |
+| `GET /api/hq/jobs` | Recent package jobs: `queued`, `running`, `done`, `failed` or `unknown` |
+| `POST /api/hq/jobs` | Start one: `{action, name}`, action `install`, `upgrade` or `refresh` |
 | `GET /api/hq/settings/defaults?domain=&key=` | Read one macOS user default through Machine |
 | `POST /api/hq/settings/defaults` | Write one: `{domain, key, type, value}`, type `bool`, `int`, `float` or `string` |
 
-Only Host `127.0.0.1` or `localhost` on that port is answered. The API needs the session cookie from the sign-in link, and writes also need the CSRF token and a same-origin `Origin`. The same settings are on the command line: `agent-bot-hq defaults read DOMAIN KEY` and `agent-bot-hq defaults write DOMAIN KEY TYPE VALUE`. Machine writes them for the account it runs as.
+Only Host `127.0.0.1` or `localhost` on that port is answered. The API needs the session cookie from the sign-in link, and writes also need the CSRF token and a same-origin `Origin`. Requests a browser marks as coming from another origin are refused. The same settings are on the command line: `agent-bot-hq defaults read DOMAIN KEY` and `agent-bot-hq defaults write DOMAIN KEY TYPE VALUE`. Machine writes them for the account it runs as.
 
 ## Modules
 
@@ -72,6 +81,8 @@ Only Host `127.0.0.1` or `localhost` on that port is answered. The API needs the
 |---|---|
 | `keys.mjs` | HQ's Ed25519 keys as 32-byte seeds in HQ's home |
 | `ui.mjs` | The local UI server and its HQ API |
+| `signin.mjs` | Which account may open the local UI, and the `ui` command's side of it |
+| `packages.mjs` | Install, upgrade and refresh jobs through Machine |
 | `service.mjs` | The macOS LaunchDaemon install in the `_agent-bot-hq` account |
 | `machine.mjs` | Machine channel client: signed requests, verified replies, the daemon key pin |
 | `catalog.mjs` | The `agent-bot-catalog/1` envelope Machine accepts |

@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // agent-bot-hq: the pilot HQ core. See core/README.md.
+import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { brewItem, catalogDelivery } from './catalog.mjs';
 import { createHarbor } from './harbor.mjs';
 import { ensureHome as loadHome, fingerprint, hqHome, loadKey } from './keys.mjs';
 import { channelDir, createMachineClient, MachineRefused } from './machine.mjs';
+import { brewApply } from './packages.mjs';
 import * as service from './service.mjs';
 
 const USAGE = `usage: agent-bot-hq <command> [--json]
@@ -13,13 +14,15 @@ const USAGE = `usage: agent-bot-hq <command> [--json]
   pair                   show HQ's channel key and the command that pairs it with Machine
   machine status         ask Machine for its status over the signed channel
   brew install FORMULA   ask Machine to install one Homebrew formula
+  brew upgrade FORMULA   ask Machine to upgrade one installed formula
+  brew list [--refresh]  list installed packages; --refresh looks for new versions first
   defaults read DOMAIN KEY            read one macOS user default through Machine
   defaults write DOMAIN KEY TYPE VAL  write one (TYPE is bool, int, float or string)
-  ui [--port N]          serve the local UI on 127.0.0.1 and print its one-time sign-in link
+  ui [--port N] [--no-open]  open the local UI, signed in, in your browser
   connect [--force]      connect this Mac to Harbor; prints a code to approve there
   harbor status          show whether this Mac is connected to Harbor
   harbor check-in        call in to Harbor once, so it shows this Mac as active
-  run                    stay running and check in to Harbor every five minutes
+  run                    stay running: serve the local UI and check in to Harbor
   service install        (macOS, sudo) run HQ as a LaunchDaemon in the _agent-bot-hq account
   service uninstall      (macOS, sudo) remove that LaunchDaemon; the account and keys stay
   service status         show whether the LaunchDaemon is installed and running
@@ -32,6 +35,8 @@ has Machine hold and sign with it instead (needs owner-presence pairing and a
 signed keyd; not part of the pilot).`;
 
 export const CHECK_IN_MS = 5 * 60_000;
+
+const uiPort = (env) => Number(env.AGENT_BOT_HQ_UI_PORT ?? 8093);
 
 export function pairCommand(pub) {
   return `managed-machine daemon pair --client agent-daemon --enroll ${pub.toString('hex')} --fingerprint ${fingerprint(pub)}`;
@@ -60,13 +65,17 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
     return 0;
   }
 
-  if (cmd === 'brew' && sub === 'install' && arg && args.length === 3) {
-    const item = brewItem(arg);
+  if (cmd === 'brew' && (sub === 'install' || sub === 'upgrade') && arg && args.length === 3) {
     const machine = createMachineClient({ home, key: loadKey(home, 'channel'), dir: channelDir(env) });
-    await machine.deliverCatalog(catalogDelivery([item], loadKey(home, 'catalog')));
-    const planId = await machine.plan(item.name, 'global');
-    const state = await machine.apply(planId);
-    print(`Machine installed ${item.formula} (plan ${planId})`, { formula: item.formula, plan: planId, state });
+    const done = await brewApply({ machine, catalogKey: loadKey(home, 'catalog'), formula: arg, action: sub });
+    print(`Machine ${sub === 'install' ? 'installed' : 'upgraded'} ${done.formula} (plan ${done.plan})`, done);
+    return 0;
+  }
+
+  if (cmd === 'brew' && sub === 'list' && (args.length === 2 || (arg === '--refresh' && args.length === 3))) {
+    const machine = createMachineClient({ home, key: loadKey(home, 'channel'), dir: channelDir(env) });
+    const got = await machine.packages({ refresh: arg === '--refresh' });
+    print(got.packages.map((p) => `${p.name} ${p.version}${p.outdated ? ` -> ${p.latest}` : ''}`).join('\n'), got);
     return 0;
   }
 
@@ -82,11 +91,24 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
     return 0;
   }
 
-  if (cmd === 'ui' && (!sub || sub === '--port')) {
-    const { startUi } = await import('./ui.mjs');
+  if (cmd === 'ui' && (!sub || sub === '--port' || sub === '--no-open')) {
     const i = argv.indexOf('--port');
-    const ui = await startUi({ home, env, port: i >= 0 ? Number(argv[i + 1]) : Number(env.AGENT_BOT_HQ_UI_PORT ?? 8093) });
-    print(`HQ's local UI: ${ui.signInUrl}\n(one-time link; it works once, from this Mac)`, { url: ui.url, sign_in_url: ui.signInUrl });
+    const port = i >= 0 ? Number(argv[i + 1]) : uiPort(env);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('--port takes a port number');
+    const { openLink, requestLink } = await import('./signin.mjs');
+    const show = async (link) => {
+      print(`HQ's local UI: ${link}\n(one-time link; it works once, from this Mac)`, { url: `http://127.0.0.1:${port}/`, sign_in_url: link });
+      if (!json && process.platform === 'darwin' && !argv.includes('--no-open')) await openLink(link, { run: execFileSync });
+    };
+    // The HQ service serves the UI when it runs; without it, serve it here.
+    const link = await requestLink(port);
+    if (link) {
+      await show(link);
+      return 0;
+    }
+    const { startUi } = await import('./ui.mjs');
+    const ui = await startUi({ home, env, port });
+    await show(ui.newLink());
     await new Promise((resolve) => { for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, resolve); });
     await ui.close();
     return 0;
@@ -145,12 +167,23 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
       if (!h.status().enrolled) return;
       try { await h.checkIn(); } catch (e) { console.error(`agent-bot-hq: Harbor check-in failed: ${e.message}`); }
     };
+    // The local UI is part of the service. A port in use must not stop the
+    // Harbor check-ins, so it is reported and HQ carries on.
+    let ui;
+    if (env.AGENT_BOT_HQ_UI !== 'off') {
+      const { startUi } = await import('./ui.mjs');
+      try {
+        ui = await startUi({ home, env, port: uiPort(env) });
+        console.error(`agent-bot-hq: local UI on ${ui.url}`);
+      } catch (e) { console.error(`agent-bot-hq: local UI did not start: ${e.message}`); }
+    }
     await tick();
     const timer = setInterval(tick, CHECK_IN_MS);
     await new Promise((resolve) => {
       for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, resolve);
     });
     clearInterval(timer);
+    await ui?.close();
     return 0;
   }
 

@@ -72,6 +72,7 @@ export class MachineRefused extends Error {
   constructor(verb, diagnostic, message) {
     super(`Machine refused ${verb}: ${diagnostic}${message ? ` (${message})` : ''}`);
     this.diagnostic = diagnostic;
+    this.reason = message || diagnostic;
   }
 }
 
@@ -168,9 +169,16 @@ export function createMachineClient({ home, key, dir = channelDir(), timeoutMs =
       const r = await call(fields);
       return { state: r.state, ...(r.body ?? {}) };
     },
-    // A Homebrew install runs inside apply, so it gets a long timeout.
+    // Installed Homebrew packages: { homebrew, packages }. refresh updates
+    // Homebrew's index first, so new versions show.
+    async packages({ refresh = false } = {}) {
+      const r = await call({ verb: 'packages', option: refresh ? 'refresh' : 'list' }, { timeout: 6 * 60_000 });
+      return r.body;
+    },
+    // A Homebrew install runs inside apply. Machine gives it 30 minutes, so
+    // HQ waits a little longer than that.
     async apply(planId) {
-      return (await call({ verb: 'apply', plan_id: planId }, { timeout: 15 * 60_000 })).state;
+      return (await call({ verb: 'apply', plan_id: planId }, { timeout: 31 * 60_000 })).state;
     },
   };
 }

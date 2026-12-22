@@ -1,19 +1,23 @@
 // HQ's local UI: the Harbor web app built with the "hq" feature tag, served
 // on 127.0.0.1 only, plus the small JSON API its HQ pages call.
 //
-// Sign-in is a one-time link printed by `agent-bot-hq ui`. Opening it sets
-// an HttpOnly, SameSite=Strict session cookie; every /api call needs that
-// cookie and a Host of 127.0.0.1 or localhost on this port (so a web page
-// that rebinds a DNS name to 127.0.0.1 gets nothing), and every write also
-// needs the CSRF token from /api/web/session and a same-origin Origin.
+// Sign-in is a one-time link from `agent-bot-hq ui`, given only to an
+// allowed account (signin.mjs). Opening it sets an HttpOnly, SameSite=Strict
+// session cookie; every /api call needs that cookie and a Host of 127.0.0.1
+// or localhost on this port (so a web page that rebinds a DNS name to
+// 127.0.0.1 gets nothing), and every write also needs the CSRF token from
+// /api/web/session and a same-origin Origin.
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { hostname, platform } from 'node:os';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { validFormula } from './catalog.mjs';
 import { loadKey } from './keys.mjs';
 import { channelDir, createMachineClient, MachineRefused } from './machine.mjs';
+import { createJobs } from './packages.mjs';
+import { allowedUids, createSignIn } from './signin.mjs';
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css',
@@ -25,7 +29,13 @@ const SECURITY_HEADERS = {
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',
   'Cache-Control': 'no-store',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+  // The app shell carries inline scripts; nothing loads from another host.
+  'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+    + "img-src 'self' data:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
 };
+const LINK_MS = 10 * 60_000;
+const SESSION_MS = 12 * 60 * 60_000;
 const MAX_BODY = 16 * 1024;
 const SETTING_TYPES = new Set(['bool', 'int', 'float', 'string']);
 
@@ -93,10 +103,18 @@ function serveStatic(res, dir, path) {
   send(res, 200, readFileSync(target), { 'Content-Type': TYPES[extname(target)] ?? 'application/octet-stream' });
 }
 
-export async function startUi({ home, env = process.env, port = 8093, machine, dir = uiDir(env) } = {}) {
-  const sessions = new Map(); // session id -> csrf token
-  let signIn = token();
+export async function startUi({ home, env = process.env, port = 8093, machine, catalogKey, dir = uiDir(env), uids = () => allowedUids(channelDir(env)), now = Date.now } = {}) {
+  const sessions = new Map(); // session id -> { csrf, until }
+  const links = new Map(); // one-time sign-in token -> expiry
   const getMachine = () => machine ?? createMachineClient({ home, key: loadKey(home, 'channel'), dir: channelDir(env) });
+  const jobs = createJobs({ getMachine, getCatalogKey: () => catalogKey ?? loadKey(home, 'catalog') });
+  const signIn = createSignIn({ uids, now });
+  const newLink = () => {
+    for (const [k, until] of links) if (until < now()) links.delete(k);
+    const k = token();
+    links.set(k, now() + LINK_MS);
+    return `http://127.0.0.1:${server.address().port}/auth?token=${k}`;
+  };
 
   const server = createServer(async (req, res) => {
     try {
@@ -106,17 +124,38 @@ export async function startUi({ home, env = process.env, port = 8093, machine, d
       const url = new URL(req.url, `http://${host}`);
 
       if (url.pathname === '/auth') {
-        if (req.method !== 'GET' || !signIn || !same(url.searchParams.get('token'), signIn)) return send(res, 403, { error: 'sign_in_link_used_or_wrong' });
-        signIn = null; // one time
+        const given = url.searchParams.get('token');
+        const link = req.method === 'GET' ? [...links.keys()].find((k) => same(given, k)) : undefined;
+        const fresh = link !== undefined && links.get(link) >= now();
+        links.delete(link); // one time
+        if (!fresh) return send(res, 403, 'This sign-in link was already used or has expired. Run agent-bot-hq ui for a new one.\n');
+        for (const [k, s] of sessions) if (s.until < now()) sessions.delete(k);
         const id = token();
-        sessions.set(id, token());
+        sessions.set(id, { csrf: token(), until: now() + SESSION_MS });
         return send(res, 303, '', { Location: '/', 'Set-Cookie': `hq_session=${id}; HttpOnly; SameSite=Strict; Path=/` });
+      }
+
+      // For the agent-bot-hq command, never a browser: browsers send Origin on
+      // every POST.
+      if (url.pathname.startsWith('/local/')) {
+        if (req.method !== 'POST' || req.headers.origin !== undefined) return send(res, 403, { error: 'forbidden' });
+        if (url.pathname === '/local/challenge') return send(res, 200, signIn.challenge());
+        if (url.pathname === '/local/sign-in') {
+          const b = await readJson(req);
+          return signIn.prove(b?.nonce, b?.key) ? send(res, 200, { url: newLink() }) : send(res, 403, { error: 'account_not_allowed' });
+        }
+        return send(res, 404, { error: 'not_found' });
       }
 
       if (!url.pathname.startsWith('/api/')) return serveStatic(res, dir, url.pathname);
 
       const sid = cookies(req).hq_session;
-      const csrf = sid && sessions.get(sid);
+      const session = sid ? sessions.get(sid) : undefined;
+      const csrf = session && session.until >= now() ? session.csrf : undefined;
+      // Another page on this Mac (localhost on another port) counts as same
+      // site, so its requests can carry the cookie. Only this app's may.
+      const from = req.headers['sec-fetch-site'];
+      if (from !== undefined && from !== 'same-origin' && from !== 'none') return send(res, 403, { error: 'cross_origin' });
       if (!csrf) return send(res, 401, { error: 'unauthorized', login: 'run agent-bot-hq ui for a sign-in link' });
       if (req.method !== 'GET') {
         const origin = req.headers.origin;
@@ -133,6 +172,17 @@ export async function startUi({ home, env = process.env, port = 8093, machine, d
           try { machineState = (await m.status()).state; } catch { machineState = 'unreachable'; }
         }
         return send(res, 200, { devices: [{ id: 'this-mac', name: hostname(), platform: platform(), status: 'active', kind: 'hq', machine: machineState }] });
+      }
+      if (url.pathname === '/api/hq/packages' && req.method === 'GET') {
+        return send(res, 200, await getMachine().packages());
+      }
+      if (url.pathname === '/api/hq/jobs' && req.method === 'GET') return send(res, 200, { jobs: jobs.list() });
+      if (url.pathname === '/api/hq/jobs' && req.method === 'POST') {
+        const b = await readJson(req);
+        if (!['install', 'upgrade', 'refresh'].includes(b?.action) || (b.action !== 'refresh' && !validFormula(b?.name))) {
+          return send(res, 400, { error: 'invalid', detail: 'action is install, upgrade or refresh, and name is a Homebrew formula' });
+        }
+        return send(res, 202, { job: jobs.start(b.action, b.action === 'refresh' ? '' : b.name) });
       }
       if (url.pathname === '/api/hq/settings/defaults') {
         const m = getMachine();
@@ -153,17 +203,17 @@ export async function startUi({ home, env = process.env, port = 8093, machine, d
       }
       return send(res, 404, { error: 'not_found' });
     } catch (e) {
-      if (e instanceof MachineRefused) return send(res, 502, { error: 'machine_refused', diagnostic: e.diagnostic, detail: e.message });
+      if (e instanceof MachineRefused) return send(res, 502, { error: 'machine_refused', diagnostic: e.diagnostic, detail: e.reason });
       return send(res, e.status ?? 500, { error: e.status ? 'invalid' : 'internal', detail: e.message });
     }
   });
 
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });
   const { port: bound } = server.address();
-  const url = `http://127.0.0.1:${bound}/`;
   return {
-    url,
-    signInUrl: `${url}auth?token=${signIn}`,
-    close: () => new Promise((r) => server.close(r)),
+    url: `http://127.0.0.1:${bound}/`,
+    newLink,
+    jobs,
+    close: () => new Promise((r) => { server.close(r); server.closeAllConnections(); }),
   };
 }
