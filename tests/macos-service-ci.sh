@@ -66,6 +66,52 @@ step 'HQ, as its service account, writes and reads one default through Machine'
 ( cd / && as_hq defaults read ai.true-line.agent-bot-hq.ci Probe --json ) | jq -e '.exists and .type == "string"'
 defaults delete ai.true-line.agent-bot-hq.ci
 
+step 'The running service serves the local UI to the Homebrew owner and nobody else'
+UI=http://127.0.0.1:8093
+JAR="$RUNNER_TEMP/hq.cookies"
+LINK="$(node "$ROOT/core/main.mjs" ui --json | jq -r .sign_in_url)"
+curl -fsS -o /dev/null -c "$JAR" "$LINK"
+[[ "$(curl -s -o /dev/null -w '%{http_code}' "$LINK")" == 403 ]]
+[[ "$(curl -s -o /dev/null -w '%{http_code}' "$UI/api/hq/packages")" == 401 ]]
+if ( cd / && sudo -u nobody /usr/bin/env -i HOME=/var/empty PATH=/usr/bin:/bin "$NODE" "$CODE/core/main.mjs" ui --json ) >"$RUNNER_TEMP/nobody" 2>&1; then cat "$RUNNER_TEMP/nobody"; exit 1; fi
+grep -q 'account that owns Homebrew' "$RUNNER_TEMP/nobody"
+[[ -z "$(ls /private/tmp | grep agent-bot-hq-signin || true)" ]]
+
+CSRF="$(curl -fsS -b "$JAR" "$UI/api/web/session" | jq -r .csrf)"
+job() { # action name expected-state
+  local id state
+  id="$(curl -fsS -b "$JAR" -H "Origin: $UI" -H "X-CSRF-Token: $CSRF" -d "{\"action\":\"$1\",\"name\":\"$2\"}" "$UI/api/hq/jobs" | jq -r .job.id)"
+  for _ in $(seq 300); do
+    state="$(curl -fsS -b "$JAR" "$UI/api/hq/jobs" | jq -r --arg id "$id" '.jobs[] | select(.id == $id) | .state')"
+    [[ "$state" == queued || "$state" == running ]] || break
+    sleep 1
+  done
+  curl -fsS -b "$JAR" "$UI/api/hq/jobs" | jq -c --arg id "$id" '.jobs[] | select(.id == $id)'
+  [[ "$state" == "$3" ]]
+}
+package() { curl -fsS -b "$JAR" "$UI/api/hq/packages" | jq -c --arg n "$1" '.packages[] | select(.name == $n)'; }
+
+step 'The UI API installs a package through Machine'
+brew uninstall --force "$FORMULA"
+[[ -z "$(package "$FORMULA")" ]]
+job install "$FORMULA" done
+package "$FORMULA" | jq -e '.requested and (.outdated | not)'
+brew list --versions "$FORMULA"
+job install no-such-formula-agent-bot failed
+
+step 'The UI API updates an outdated package through Machine'
+# Make the installed one look old: rename its keg to version 0.0.1.
+NEW="$(brew list --versions "$FORMULA" | awk '{print $2}')"
+CELLAR="$(brew --cellar "$FORMULA")"
+brew unlink "$FORMULA"
+mv "$CELLAR/$NEW" "$CELLAR/0.0.1"
+brew link "$FORMULA"
+package "$FORMULA" | tee /dev/stderr | jq -e '.version == "0.0.1" and .outdated and .upgradable'
+job upgrade "$FORMULA" done
+package "$FORMULA" | jq -e --arg v "$NEW" '.version == $v and (.outdated | not)'
+[[ "$(brew list --versions "$FORMULA")" == *"$NEW"* ]]
+job refresh '' done
+
 step 'An HQ key Machine has not paired is refused'
 if "$NODE" "$ROOT/core/main.mjs" machine status --json >/dev/null 2>&1; then echo 'unpaired account reached Machine' >&2; exit 1; fi
 

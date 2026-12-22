@@ -1,0 +1,115 @@
+// Who may open the local UI. The HQ service listens on 127.0.0.1, which
+// every account on the Mac can reach, and HTTP does not say which account is
+// calling. So `agent-bot-hq ui` proves its account with a file: the service
+// names a fresh path, the command creates it, and the service checks who
+// owns it. Only then does the service hand out a one-time sign-in link.
+//
+//   POST /local/challenge            -> { path, nonce, key }
+//   (the command writes nonce to path)
+//   POST /local/sign-in {nonce, key} -> { url }
+//
+// Allowed: the account Machine runs as (the Homebrew owner, whose packages
+// and settings the UI changes), root, and the account HQ itself runs as. The
+// file is world-readable and names only the nonce; key never leaves the
+// caller, so another account that sees the file can't use it. Requiring one
+// link and the nonce as content stops a hard link to someone else's file.
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const CHALLENGE_MS = 30_000;
+const MAX_CHALLENGES = 64;
+const NONCE = /^[A-Za-z0-9_-]{32}$/;
+export const PROOF_DIR = process.platform === 'darwin' ? '/private/tmp' : '/tmp';
+const proofPath = (nonce) => join(PROOF_DIR, `agent-bot-hq-signin-${nonce}`);
+
+// The accounts the UI opens for.
+export function allowedUids(channel) {
+  const uids = new Set([0, process.getuid()]);
+  try { uids.add(lstatSync(join(channel, 'daemon.pub')).uid); } catch { /* no Machine */ }
+  return uids;
+}
+
+export function createSignIn({ uids, now = Date.now }) {
+  const open = new Map(); // nonce -> { key, until }
+  return {
+    challenge() {
+      for (const [n, c] of open) if (c.until < now()) open.delete(n);
+      if (open.size >= MAX_CHALLENGES) open.delete(open.keys().next().value);
+      const nonce = randomBytes(24).toString('base64url');
+      const key = randomBytes(32).toString('base64url');
+      open.set(nonce, { key, until: now() + CHALLENGE_MS });
+      return { nonce, key, path: proofPath(nonce) };
+    },
+    // True once, when an allowed account created the challenge's file.
+    prove(nonce, key) {
+      const c = typeof nonce === 'string' ? open.get(nonce) : undefined;
+      if (!c || typeof key !== 'string') return false;
+      const a = Buffer.from(key);
+      const b = Buffer.from(c.key);
+      if (a.length !== b.length || !timingSafeEqual(a, b)) return false;
+      open.delete(nonce);
+      if (c.until < now()) return false;
+      let fd;
+      try { fd = openSync(proofPath(nonce), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return false; }
+      try {
+        const st = fstatSync(fd);
+        return st.isFile() && st.nlink === 1 && st.size === nonce.length && uids().has(st.uid) && readFileSync(fd, 'utf8') === nonce;
+      } catch { return false; } finally { closeSync(fd); }
+    },
+  };
+}
+
+function post(port, path, body) {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port, path, method: 'POST', timeout: 10_000, headers: { 'Content-Type': 'application/json' } }, (res) => {
+      const chunks = [];
+      let size = 0;
+      res.on('data', (c) => { size += c.length; if (size > 16_384) req.destroy(new Error('reply is too large')); else chunks.push(c); });
+      res.on('end', () => {
+        try { resolve({ status: res.statusCode, json: JSON.parse(Buffer.concat(chunks).toString('utf8')) }); } catch { resolve({ status: res.statusCode, json: null }); }
+      });
+      res.on('error', reject);
+    });
+    req.on('timeout', () => req.destroy(new Error('no answer')));
+    req.on('error', reject);
+    req.end(JSON.stringify(body));
+  });
+}
+
+// The command's side: a one-time link from the HQ service on port, or null
+// when nothing listens there.
+export async function requestLink(port) {
+  let ch;
+  try { ch = await post(port, '/local/challenge', {}); } catch (e) {
+    if (e.code === 'ECONNREFUSED') return null;
+    throw e;
+  }
+  const { nonce, key } = ch.json ?? {};
+  if (ch.status !== 200 || typeof nonce !== 'string' || !NONCE.test(nonce)) throw new Error(`port ${port} is in use by something that is not HQ; use --port to pick another`);
+  const path = proofPath(nonce);
+  writeFileSync(path, nonce, { flag: 'wx', mode: 0o644 });
+  try {
+    const got = await post(port, '/local/sign-in', { nonce, key });
+    if (got.status === 403) {
+      throw new Error("HQ's local UI opens only for the account that owns Homebrew on this Mac. Run this from that account, or with sudo");
+    }
+    const url = got.json?.url;
+    if (got.status !== 200 || typeof url !== 'string' || !url.startsWith(`http://127.0.0.1:${port}/auth?token=`)) throw new Error('HQ did not return a sign-in link');
+    return url;
+  } finally { unlinkSync(path); }
+}
+
+// Open the link in the default browser. The link goes through a private file,
+// not the command line, because every account can read process arguments.
+export async function openLink(url, { run, waitMs = 5000 }) {
+  const dir = mkdtempSync(join(tmpdir(), 'agent-bot-hq-'));
+  try {
+    const page = join(dir, 'open.html');
+    writeFileSync(page, `<!doctype html><meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url=${url}">Opening HQ`, { mode: 0o600 });
+    run('/usr/bin/open', [page]);
+    await new Promise((r) => { setTimeout(r, waitMs); });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}

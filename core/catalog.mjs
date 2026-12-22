@@ -17,9 +17,10 @@ export function validFormula(name) {
 
 // Machine's item name is a plain catalog name; a tap-qualified formula keeps
 // its last segment as the name.
-export function brewItem(formula) {
+// options: ["upgrade"] lets the plan ask for an upgrade of an installed one.
+export function brewItem(formula, options = []) {
   if (!validFormula(formula)) throw new Error(`"${formula}" is not a Homebrew formula name`);
-  return { name: formula.split('/').pop(), options: [], targets: ['global'], provider: 'brew', formula };
+  return { name: formula.split('/').pop(), options, targets: ['global'], provider: 'brew', formula };
 }
 
 export const keyId = (raw) => createHash('sha256').update(raw).digest('hex').slice(0, 16);
