@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { homebrewPackage, plist, untilPackageRemoved } from '../core/service.mjs';
+import { field, setup, uninstall } from '../core/setup.mjs';
+
+const MACHINE = '/opt/homebrew/bin/managed-machine';
+const DAEMON = '/Library/LaunchDaemons/dev.qwts.agent-machine.plist';
+
+function mac({ present = [MACHINE], account = false, answer = 'remove', packaged = '/opt/homebrew/opt/agent-bot-hq', statusFailures = 0 } = {}) {
+  const ran = [];
+  return {
+    ran,
+    checkCaller() {},
+    say() {},
+    sleep: async () => {},
+    exists: (p) => present.includes(p),
+    accountHome: () => (account ? '/var/agent-bot-hq' : null),
+    homebrewPackage: () => packaged,
+    ask: async () => answer,
+    exec(cmd, args) {
+      const line = [cmd, ...args].join(' ').replace(process.execPath, 'node').replace(/\S*\/core\/main\.mjs/, 'hq');
+      ran.push(line);
+      if (line.includes('members plan')) return '{"plan_id":"p1"}\n';
+      if (line.includes('service install')) {
+        return JSON.stringify({ label: 'l', account: '_agent-bot-hq', home: '/var/agent-bot-hq', code: '/c', node: '/n', pair: { command: 'managed-machine daemon pair --client agent-daemon' } });
+      }
+      if (line.includes('machine status')) {
+        if (statusFailures-- > 0) throw new Error('not yet');
+        return '{"machine":{"state":"reported"}}';
+      }
+      return '';
+    },
+  };
+}
+
+test('setup runs every step once on a clean Mac, and waits for Machine to answer', async () => {
+  const m = mac({ statusFailures: 3 });
+  assert.equal((await setup(m)).machine, 'reported');
+  assert.deepEqual(m.ran.slice(0, 6), [
+    `${MACHINE} daemon install --json`,
+    `/usr/bin/sudo ${MACHINE} system-daemon install --json`,
+    `${MACHINE} members plan --json`,
+    `/usr/bin/sudo ${MACHINE} members apply p1 --admin --json`,
+    '/usr/bin/sudo node hq service install --json',
+    `${MACHINE} daemon pair --client agent-daemon --json`,
+  ]);
+  assert.equal(m.ran.length, 10);
+});
+
+test('setup again only refreshes the service and the pairing', async () => {
+  const m = mac({ present: [MACHINE, DAEMON], account: true });
+  await setup(m);
+  assert.equal(m.ran.length, 3);
+  assert.match(m.ran[0], /service install/);
+});
+
+test('setup names the missing Machine package', async () => {
+  await assert.rejects(setup(mac({ present: [] })), /brew install true-line\/agent-bot-machine\/managed-machine/);
+});
+
+test('uninstall changes nothing without the typed word', async () => {
+  const m = mac({ answer: 'yes', present: [MACHINE, DAEMON], account: true });
+  await assert.rejects(uninstall({}, m), /nothing was removed/);
+  assert.deepEqual(m.ran, []);
+});
+
+test('uninstall revokes the pairing, purges as root, then removes the package', async () => {
+  const m = mac({ present: [MACHINE, DAEMON], account: true });
+  await uninstall({}, m);
+  assert.deepEqual(m.ran, [
+    `${MACHINE} daemon revoke-hq --json`,
+    '/usr/bin/sudo node hq service purge --json',
+    '/opt/homebrew/bin/brew uninstall --formula true-line/agent-bot-machine/agent-bot-hq',
+  ]);
+  const alone = mac({ present: [], packaged: null });
+  await uninstall({ yes: true }, alone);
+  assert.deepEqual(alone.ran, ['/usr/bin/sudo node hq service purge --json']);
+});
+
+test('field reads nested and line-delimited JSON, and refuses a missing name', () => {
+  assert.equal(field('{"a":{"plan_id":"x"}}', 'plan_id'), 'x');
+  assert.equal(field('{"a":1}\n{"plan_id":"y"}\n', 'plan_id'), 'y');
+  assert.throws(() => field('{}', 'plan_id'), /did not report plan_id/);
+});
+
+test('a packaged service is tied to its Homebrew link', async () => {
+  const opt = '/opt/homebrew/opt/agent-bot-hq';
+  assert.equal(homebrewPackage('/opt/homebrew/Cellar/agent-bot-hq/0.1.0/libexec', () => true), opt);
+  assert.equal(homebrewPackage('/Users/a/src/agent-bot-hq', () => true), null);
+  assert.match(plist({ node: '/n', home: '/h', packagePath: opt }), /PathState<\/key><dict><key>\/opt\/homebrew\/opt\/agent-bot-hq<\/key><true\/>/);
+  assert.match(plist({ node: '/n', home: '/h' }), /<key>KeepAlive<\/key><true\/>/);
+  // One miss is an upgrade relinking the package; two in a row is a removal.
+  const seen = [true, false, true, false, false];
+  const keep = setTimeout(() => {}, 5000);
+  await untilPackageRemoved(opt, { every: 1, exists: () => seen.shift() });
+  clearTimeout(keep);
+  assert.equal(seen.length, 0);
+});
