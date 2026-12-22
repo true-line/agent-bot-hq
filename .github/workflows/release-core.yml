@@ -1,0 +1,100 @@
+name: Release the pilot HQ
+# Started by hand. Builds the web UI from the private agent-bot repository,
+# packages HQ, and makes the Homebrew formula for the tap. Without "publish"
+# it only leaves the files on the run, as a rehearsal.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, such as 0.1.0
+        required: true
+      ui_revision:
+        description: Full agent-bot commit to build the web UI from
+        required: true
+      publish:
+        description: Publish a public GitHub release
+        type: boolean
+        default: false
+permissions: {}
+concurrency:
+  group: release-core
+jobs:
+  ui:
+    name: Build the web UI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Holds AGENT_BOT_DEPLOY_KEY, a read-only key for agent-bot. Main only.
+    environment: release
+    steps:
+      - name: Fetch the web UI source
+        env:
+          DEPLOY_KEY: ${{ secrets.AGENT_BOT_DEPLOY_KEY }}
+          REVISION: ${{ inputs.ui_revision }}
+        run: |
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || { echo 'ui_revision must be a full commit' >&2; exit 1; }
+          [[ -n "$DEPLOY_KEY" ]] || { echo 'the release environment has no AGENT_BOT_DEPLOY_KEY' >&2; exit 1; }
+          umask 077
+          ssh="$(mktemp -d)"
+          trap 'rm -rf "$ssh"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$ssh/key"
+          curl -fsSL https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' > "$ssh/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $ssh/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$ssh/known_hosts -o StrictHostKeyChecking=yes"
+          git init -q source
+          git -C source fetch -q --no-tags --depth=1 git@github.com:true-line/agent-bot.git "$REVISION"
+          git -C source checkout -q FETCH_HEAD -- web
+      # The key is gone before any dependency's code runs.
+      - name: Build
+        working-directory: source/web
+        env:
+          VITE_AGENT_BOT_SURFACE: hq
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          find .output/public -name '*.map' -delete
+          test -f .output/public/_shell.html
+          tar -czf "$RUNNER_TEMP/ui.tar.gz" -C .output/public .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui
+          path: ${{ runner.temp }}/ui.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+  package:
+    name: Package HQ and publish when asked
+    needs: ui
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ inputs.version }}
+      RUN_ID: ${{ github.run_id }}
+    steps:
+      - name: Check out the event revision
+        run: |
+          git init -q .
+          git fetch -q --no-tags --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+      - name: Package HQ and make its formula
+        run: |
+          mkdir "$RUNNER_TEMP/out" "$RUNNER_TEMP/ui"
+          gh run download "$RUN_ID" --name ui --dir "$RUNNER_TEMP"
+          tar -xzf "$RUNNER_TEMP/ui.tar.gz" -C "$RUNNER_TEMP/ui"
+          file="agent-bot-hq-$VERSION.tar.gz"
+          sha="$(scripts/package-core.sh "$VERSION" "$RUNNER_TEMP/out/$file" "$RUNNER_TEMP/ui")"
+          scripts/core-formula.sh "$VERSION" "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$file" "$sha" > "$RUNNER_TEMP/out/agent-bot-hq.rb"
+          cat "$RUNNER_TEMP/out/agent-bot-hq.rb"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+      - name: Publish the release
+        if: inputs.publish && github.ref == 'refs/heads/main'
+        run: |
+          gh release create "v$VERSION" "$RUNNER_TEMP/out/agent-bot-hq-$VERSION.tar.gz" "$RUNNER_TEMP/out/agent-bot-hq.rb" \
+            --target "$GITHUB_SHA" --prerelease --title "Agent-Bot HQ $VERSION (pilot)" \
+            --notes 'Pilot release. Install it with Homebrew from the true-line/agent-bot-machine tap.'
