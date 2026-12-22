@@ -8,10 +8,17 @@ import { MachineRefused } from './machine.mjs';
 const MAX_QUEUED = 20;
 const KEEP = 30;
 
+// Machine upgrades only homebrew/core formulae, by their bare name.
+function upgradeName(formula) {
+  const name = formula.replace(/^homebrew\/core\//, '');
+  if (name.includes('/')) throw new Error(`only homebrew/core formulae can be upgraded, not ${formula}`);
+  return name;
+}
+
 // Ask Machine to install or upgrade one formula. onApply runs just before
 // the request that changes the Mac is sent.
 export async function brewApply({ machine, catalogKey, formula, action = 'install', onApply = () => {} }) {
-  const item = brewItem(formula, action === 'upgrade' ? ['upgrade'] : []);
+  const item = action === 'upgrade' ? brewItem(upgradeName(formula), ['upgrade']) : brewItem(formula);
   await machine.deliverCatalog(catalogDelivery([item], catalogKey));
   const plan = await machine.plan(item.name, 'global', action === 'upgrade' ? 'upgrade' : undefined);
   onApply();
@@ -43,8 +50,10 @@ export function createJobs({ getMachine, getCatalogKey, now = Date.now }) {
     job.state = 'running';
     try {
       const machine = getMachine();
-      if (job.action === 'refresh') await machine.packages({ refresh: true });
-      else {
+      if (job.action === 'refresh') {
+        sent = true;
+        await machine.packages({ refresh: true });
+      } else {
         await brewApply({ machine, catalogKey: getCatalogKey(), formula: job.name, action: job.action, onApply: () => { sent = true; } });
       }
       job.state = 'done';

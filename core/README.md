@@ -29,7 +29,7 @@ node core/main.mjs machine status
 node core/main.mjs brew install ripgrep
 ```
 
-`brew install` signs a one-item catalog with HQ's catalog key, hands it to Machine with the `catalog` verb, then asks Machine to `plan` and `apply` it. `brew upgrade ripgrep` updates one installed formula the same way, through the item's `upgrade` option. `brew list` shows what is installed and `brew list --refresh` updates Homebrew's index first. Machine runs Homebrew as the prefix owner. HQ pins Machine's `daemon.pub` on first contact and refuses replies not signed by it. Add `--json` for machine-readable output.
+`brew install` signs a one-item catalog with HQ's catalog key, hands it to Machine with the `catalog` verb, then asks Machine to `plan` and `apply` it. `brew upgrade ripgrep` updates one installed homebrew/core formula the same way, through the item's `upgrade` option. `brew list` shows what is installed and `brew list --refresh` updates Homebrew's index first. Machine runs Homebrew as the prefix owner. HQ pins Machine's `daemon.pub` on first contact and refuses replies not signed by it. Add `--json` for machine-readable output.
 
 ## Connect to Harbor
 
@@ -57,7 +57,7 @@ sudo agent-bot-hq service install
 
 The HQ service (`run`) serves HQ's local UI on `127.0.0.1:8093` (`AGENT_BOT_HQ_UI_PORT` to change, `AGENT_BOT_HQ_UI=off` to turn it off). `agent-bot-hq ui`, run from your own account, gets a one-time sign-in link from the service and opens it (`--no-open` only prints it). With no service running, the command serves the UI itself.
 
-Every account on the Mac can reach that port, so the service gives a link only to an account that proves who it is, by creating a file the service names in `/private/tmp`. The account Machine runs as (the Homebrew owner), root and HQ's own account are allowed. Links expire after 10 minutes and sessions after 12 hours.
+Every account on the Mac can reach that port, so the service gives a link only to an account that proves who it is, by creating a file the service names in `/private/tmp`. The file also holds the port the command asked, so another server can't pass on HQ's challenge as its own. The account Machine runs as (the Homebrew owner), root and HQ's own account are allowed. Links expire after 10 minutes and sessions after 12 hours.
 
 One limit: browsers send a cookie to every port on the same host. If you open a page that another account on this Mac serves on `127.0.0.1`, that server receives HQ's session cookie.
 
