@@ -86,9 +86,11 @@ step 'Setup is safe to run again'
 step 'Removing HQ alone leaves nothing of HQ, and Machine running'
 if echo no | "$HQ" uninstall; then fail 'removed HQ without agreement'; fi
 echo remove | "$HQ" uninstall
-ours | grep -v -e managed-machine -e agent-machine -e keyd | comm -13 <(grep -v -e managed-machine -e agent-machine -e keyd "$WORK/before" || true) - > "$WORK/left" || true
-# The tap serves Machine too, so its HQ formula stays until Machine goes.
-if grep -vE "Library/Taps/|/Library/Caches/Homebrew/" "$WORK/left" | grep .; then fail 'HQ left something behind'; fi
+# What is Machine's stays: its own names, its state directory, and the tap,
+# which holds HQ's formula too.
+not_machine() { grep -vE 'managed-machine|agent-machine|keyd|/\.local/state/agent-bot$|/Library/Taps/' || true; }
+ours | not_machine > "$WORK/now"
+if comm -13 <(not_machine < "$WORK/before") "$WORK/now" | grep .; then fail 'HQ left something behind'; fi
 "$MM" system-daemon status --json | jq -e '.. | .state? // empty | select(. == "running")'
 
 step 'HQ comes back with a new key'

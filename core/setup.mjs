@@ -2,7 +2,9 @@
 // Mac. Run by the Mac's admin (the account that owns Homebrew) in their own
 // terminal, without sudo: each step that needs root asks through sudo.
 import { execFileSync } from 'node:child_process';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -29,6 +31,7 @@ const real = {
   sleep,
   accountHome: () => service.accountHome(),
   homebrewPackage: () => service.homebrewPackage(),
+  clearHomebrewTraces: () => clearHomebrewTraces(),
   checkCaller() {
     if (process.platform !== 'darwin') throw new Error('this command is for macOS');
     if (process.getuid() === 0) throw new Error('run this without sudo; it asks for your password when a step needs it');
@@ -114,6 +117,20 @@ export function setupText(result) {
 To remove everything again: managed-machine uninstall --all`;
 }
 
+// "brew uninstall" keeps a formula's download, build log and lock.
+export function clearHomebrewTraces(home = homedir(), prefix = PREFIX) {
+  const cache = join(home, 'Library/Caches/Homebrew');
+  for (const [dir, pattern] of [
+    [cache, /^agent-bot-hq--/],
+    [join(cache, 'downloads'), /--agent-bot-hq[-_.]/],
+    [join(home, 'Library/Logs/Homebrew'), /^agent-bot-hq$/],
+    [join(prefix, 'var/homebrew/locks'), /^agent-bot-hq\..*lock$/],
+  ]) {
+    if (!existsSync(dir)) continue;
+    for (const name of readdirSync(dir)) if (pattern.test(name)) rmSync(join(dir, name), { recursive: true, force: true });
+  }
+}
+
 export async function uninstall({ yes = false } = {}, deps = real) {
   deps.checkCaller();
   deps.say(`This removes Agent-Bot HQ completely: its service, the ${service.ACCOUNT} account, HQ's keys,\n`
@@ -125,6 +142,9 @@ export async function uninstall({ yes = false } = {}, deps = real) {
   deps.say('Your password is needed: root owns the service and the account');
   deps.exec(SUDO, [...SELF, 'service', 'purge', '--json']);
   const packaged = deps.homebrewPackage();
-  if (packaged) deps.exec(`${PREFIX}/bin/brew`, ['uninstall', '--formula', `${TAP}/agent-bot-hq`]);
+  if (packaged) {
+    deps.exec(`${PREFIX}/bin/brew`, ['uninstall', '--formula', `${TAP}/agent-bot-hq`]);
+    deps.clearHomebrewTraces();
+  }
   return { removed: true, package: packaged !== null };
 }

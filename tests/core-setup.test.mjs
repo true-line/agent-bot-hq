@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { homebrewPackage, plist, untilPackageRemoved } from '../core/service.mjs';
-import { field, reason, setup, uninstall } from '../core/setup.mjs';
+import { clearHomebrewTraces, field, reason, setup, uninstall } from '../core/setup.mjs';
 
 const MACHINE = '/opt/homebrew/bin/managed-machine';
 const DAEMON = '/Library/LaunchDaemons/dev.qwts.agent-machine.plist';
@@ -16,6 +19,7 @@ function mac({ present = [MACHINE], account = false, answer = 'remove', packaged
     exists: (p) => present.includes(p),
     accountHome: () => (account ? '/var/agent-bot-hq' : null),
     homebrewPackage: () => packaged,
+    clearHomebrewTraces: () => ran.push('clear Homebrew traces'),
     ask: async () => answer,
     exec(cmd, args) {
       const line = [cmd, ...args].join(' ').replace(process.execPath, 'node').replace(/\S*\/core\/main\.mjs/, 'hq');
@@ -71,6 +75,7 @@ test('uninstall revokes the pairing, purges as root, then removes the package', 
     `${MACHINE} daemon revoke-hq --json`,
     '/usr/bin/sudo node hq service purge --json',
     '/opt/homebrew/bin/brew uninstall --formula true-line/agent-bot-machine/agent-bot-hq',
+    'clear Homebrew traces',
   ]);
   const alone = mac({ present: [], packaged: null });
   await uninstall({ yes: true }, alone);
@@ -88,6 +93,20 @@ test('a failed step reports the reason the command gave', () => {
   assert.equal(reason('{"diagnostic":"MM_X","message":"not paired"}\n'), 'not paired');
   assert.equal(reason('{\n  "records": []\n}\n'), undefined);
   assert.equal(reason(''), undefined);
+});
+
+test('only HQ\'s own Homebrew download, log and lock are cleared', () => {
+  const root = mkdtempSync(join(tmpdir(), 'hq-traces-'));
+  try {
+    const dirs = ['Library/Caches/Homebrew/downloads', 'Library/Logs/Homebrew', 'var/homebrew/locks'].map((d) => join(root, d));
+    for (const d of dirs) mkdirSync(d, { recursive: true });
+    for (const n of ['0a--agent-bot-hq-0.1.0.tar.gz', '0b--hello-2.12.tar.gz']) writeFileSync(join(dirs[0], n), '');
+    for (const n of ['agent-bot-hq', 'hello']) mkdirSync(join(dirs[1], n));
+    for (const n of ['agent-bot-hq.formula.lock', 'managed-machine.formula.lock']) writeFileSync(join(dirs[2], n), '');
+    clearHomebrewTraces(root, root);
+    assert.deepEqual(dirs.map((d) => readdirSync(d)), [['0b--hello-2.12.tar.gz'], ['hello'], ['managed-machine.formula.lock']]);
+    clearHomebrewTraces(join(root, 'absent'), join(root, 'absent'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('a packaged service is tied to its Homebrew link', async () => {
