@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { homebrewPackage, plist, untilPackageRemoved } from '../core/service.mjs';
-import { field, setup, uninstall } from '../core/setup.mjs';
+import { field, reason, setup, uninstall } from '../core/setup.mjs';
 
 const MACHINE = '/opt/homebrew/bin/managed-machine';
 const DAEMON = '/Library/LaunchDaemons/dev.qwts.agent-machine.plist';
@@ -81,6 +81,13 @@ test('field reads nested and line-delimited JSON, and refuses a missing name', (
   assert.equal(field('{"a":{"plan_id":"x"}}', 'plan_id'), 'x');
   assert.equal(field('{"a":1}\n{"plan_id":"y"}\n', 'plan_id'), 'y');
   assert.throws(() => field('{}', 'plan_id'), /did not report plan_id/);
+});
+
+test('a failed step reports the reason the command gave', () => {
+  assert.equal(reason('{"error":"no node"}\n'), 'no node');
+  assert.equal(reason('{"diagnostic":"MM_X","message":"not paired"}\n'), 'not paired');
+  assert.equal(reason('{\n  "records": []\n}\n'), undefined);
+  assert.equal(reason(''), undefined);
 });
 
 test('a packaged service is tied to its Homebrew link', async () => {

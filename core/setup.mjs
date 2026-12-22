@@ -18,7 +18,13 @@ const TAP = 'true-line/agent-bot-machine';
 // The person sees each command's own errors and sudo's password prompt.
 const real = {
   exists: existsSync,
-  exec: (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'], cwd: '/' }),
+  exec(cmd, args) {
+    try {
+      return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'], cwd: '/' });
+    } catch (e) {
+      throw new Error(reason(e.stdout) ?? e.message);
+    }
+  },
   say: (line) => console.error(line),
   sleep,
   accountHome: () => service.accountHome(),
@@ -35,6 +41,15 @@ const real = {
     try { return await rl.question(question); } finally { rl.close(); }
   },
 };
+
+// With --json a failing command explains itself on stdout, as HQ's "error" or
+// Machine's "message". Without this the person sees only "Command failed".
+export function reason(output) {
+  for (const name of ['error', 'message']) {
+    try { return field(output, name); } catch { /* not in this output */ }
+  }
+  return undefined;
+}
 
 // Every --json command prints one JSON record per line; find a field in them.
 export function field(output, name) {

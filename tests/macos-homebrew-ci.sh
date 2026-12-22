@@ -5,6 +5,9 @@
 # Mac must end as it began, except for the package HQ installed.
 # Run through agent-bot-machine's tests/fixtures/with-keyd-test-keychain.sh.
 set -euo pipefail
+# The keychain wrapper sets 077. Homebrew needs the macOS default, or the
+# service account cannot run the node it installs.
+umask 022
 [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && $# == 1 ]] || { echo 'expected a disposable runner and a Machine checkout' >&2; exit 1; }
 MACHINE_SRC=$1
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
