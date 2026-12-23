@@ -11,7 +11,7 @@ jobs:
   published:
     name: Published packages install, set up, and remove completely (macOS)
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - name: Check out the event revision
         env:

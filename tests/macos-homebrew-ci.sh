@@ -107,7 +107,9 @@ AGENT_BOT_HQ_UI_PORT=8100 "$HQ" setup --json | jq -e '.machine == "reported"'
 [[ "$(saved_port)" == 8100 ]] || fail 'setup forgot the web UI port'
 for _ in $(seq 30); do curl -s -o /dev/null http://127.0.0.1:8100/ && break; sleep 1; done
 curl -s -o /dev/null http://127.0.0.1:8100/ || fail 'the web UI is not on the saved port'
-"$HQ" ui --json | jq -e '.url == "http://127.0.0.1:8100/"'
+# HQ 0.1.0 needs to be told the port; without it, ui serves the UI itself and waits.
+if [[ "$MACHINE_SRC" == published ]]; then port=(--port 8100); else port=(); fi
+"$HQ" ui ${port[@]+"${port[@]}"} --json | jq -e '.url == "http://127.0.0.1:8100/"'
 
 step 'Removing HQ alone leaves nothing of HQ, and Machine running'
 if echo no | "$HQ" uninstall; then fail 'removed HQ without agreement'; fi
@@ -129,6 +131,6 @@ echo remove | "$MM" uninstall --all
 ours > "$WORK/after"
 if comm -13 "$WORK/before" "$WORK/after" | grep .; then fail 'the removal left something behind'; fi
 # The installer asks Homebrew to trust the tap, which a file's name won't show.
-if grep -rl "$TAP" "$HOME/.homebrew" "$HOME/.config/homebrew" "$P/etc" 2>/dev/null; then fail 'Homebrew still names the tap'; fi
+if { grep -rl "$TAP" "$HOME/.homebrew" "$HOME/.config/homebrew" "$P/etc" 2>/dev/null || true; } | grep .; then fail 'Homebrew still names the tap'; fi
 brew list --versions hello || fail 'the package installed on request was removed'
 echo PASS
