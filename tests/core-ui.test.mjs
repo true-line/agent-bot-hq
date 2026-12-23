@@ -1,14 +1,15 @@
 // HQ's local UI server: one-time sign-in, host and CSRF checks, and the
 // settings API over a fake Machine client.
 import assert from 'node:assert/strict';
-import { linkSync, readdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { request } from 'node:http';
+import { linkSync, readdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { keyFromSeed } from '../core/keys.mjs';
 import { MachineRefused } from '../core/machine.mjs';
-import { createSignIn, PROOF_DIR, requestLink } from '../core/signin.mjs';
+import { brewApply } from '../core/packages.mjs';
+import { createSignIn, PROOF_DIR, proofText, requestLink } from '../core/signin.mjs';
 import { startUi } from '../core/ui.mjs';
 
 const catalogKey = keyFromSeed(Buffer.alloc(32, 7));
@@ -228,22 +229,93 @@ test('the command gets a link only for an allowed account', async (t) => {
 });
 
 test('a sign-in proof needs the caller key, the right content and an unlinked file', () => {
-  const s = createSignIn({ uids: () => new Set([process.getuid()]) });
+  const s = createSignIn({ uids: () => new Set([process.getuid()]), port: () => 8093 });
+  const proof = (c) => proofText(c.nonce, 8093);
   const attempt = (write, key) => {
     const c = s.challenge();
     try { write(c); return s.prove(c.nonce, key ?? c.key); } finally { rmSync(c.path, { force: true }); }
   };
-  assert.equal(attempt((c) => writeFileSync(c.path, c.nonce)), true);
-  assert.equal(attempt((c) => writeFileSync(c.path, c.nonce), 'x'.repeat(43)), false);
+  assert.equal(attempt((c) => writeFileSync(c.path, proof(c))), true);
+  assert.equal(attempt((c) => writeFileSync(c.path, proof(c)), 'x'.repeat(43)), false);
   assert.equal(attempt((c) => writeFileSync(c.path, 'other')), false);
+  assert.equal(attempt((c) => writeFileSync(c.path, proofText(c.nonce, 8094))), false);
   assert.equal(attempt(() => {}), false);
   const other = join(mkdtempSync(join(tmpdir(), 'hq-proof-')), 'f');
-  assert.equal(attempt((c) => { writeFileSync(other, c.nonce); linkSync(other, c.path); }), false);
-  assert.equal(attempt((c) => { writeFileSync(other, c.nonce); symlinkSync(other, c.path); }), false);
+  assert.equal(attempt((c) => { writeFileSync(other, proof(c)); linkSync(other, c.path); }), false);
+  assert.equal(attempt((c) => { writeFileSync(other, proof(c)); symlinkSync(other, c.path); }), false);
   const c = s.challenge();
-  writeFileSync(c.path, c.nonce);
+  writeFileSync(c.path, proof(c));
   assert.deepEqual([s.prove(c.nonce, c.key), s.prove(c.nonce, c.key)], [true, false]);
   rmSync(c.path);
+});
+
+// A server on another port, run by someone else, answering the command.
+async function impostor(t, answer) {
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const { status, json } = await answer(req.url, JSON.parse(Buffer.concat(chunks)), server.address().port);
+    res.writeHead(status).end(JSON.stringify(json));
+  });
+  await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
+  t.after(() => server.close());
+  return server.address().port;
+}
+
+test("another server cannot sign in with HQ's challenge passed on as its own", async (t) => {
+  const { port } = await signedIn(t);
+  const answers = [];
+  const relay = await impostor(t, async (path, body) => {
+    const got = await call(port, path, { method: 'POST', body });
+    answers.push([path, got.status]);
+    return got;
+  });
+  await assert.rejects(requestLink(relay));
+  assert.deepEqual(answers, [['/local/challenge', 200], ['/local/sign-in', 403]]);
+});
+
+test('a sign-in answer that is more than a link is refused', async (t) => {
+  let nonce = 0;
+  let url;
+  const port = await impostor(t, (path, _body, own) => ({ status: 200,
+    json: path === '/local/challenge' ? { nonce: `${nonce++}`.padStart(32, 'n'), key: 'k' } : { url: url(own) } }));
+  const link = (own) => `http://127.0.0.1:${own}/auth?token=${'t'.repeat(43)}`;
+  url = link;
+  assert.equal(await requestLink(port), link(port));
+  for (const bad of [(p) => `${link(p)}"><script>1</script>`, (p) => `http://127.0.0.1:${p}/auth?token="><script>${'t'.repeat(43)}`, (p) => `${link(p)}\n`, () => link(1), () => 7]) {
+    url = bad;
+    await assert.rejects(requestLink(port), /did not return a sign-in link/);
+  }
+});
+
+test('the proof is readable by the HQ account under a strict umask', async (t) => {
+  let mode;
+  const port = await impostor(t, (path) => {
+    if (path === '/local/challenge') return { status: 200, json: { nonce: 'm'.repeat(32), key: 'k' } };
+    mode = statSync(join(PROOF_DIR, `agent-bot-hq-signin-${'m'.repeat(32)}`)).mode & 0o777;
+    return { status: 403, json: {} };
+  });
+  const before = process.umask(0o077);
+  try { await assert.rejects(requestLink(port), /account that owns Homebrew/); } finally { process.umask(before); }
+  assert.equal(mode, 0o644);
+});
+
+test('an upgrade takes a homebrew/core name with or without its tap, and no other tap', async () => {
+  const machine = fakeMachine();
+  await brewApply({ machine, catalogKey, formula: 'homebrew/core/git', action: 'upgrade' });
+  assert.equal(machine.calls[0][1][0].formula, 'git');
+  machine.calls.length = 0;
+  await assert.rejects(brewApply({ machine, catalogKey, formula: 'some/tap/tool', action: 'upgrade' }), /only homebrew\/core/);
+  assert.equal(machine.calls.length, 0);
+});
+
+test('a refresh whose answer was lost is unknown, and a refused one failed', async (t) => {
+  for (const [error, state] of [[new Error('Machine closed the channel without a reply'), 'unknown'], [new MachineRefused('packages', 'MM_X', 'no'), 'failed']]) {
+    const { ui } = await signedIn(t, { machine: { ...fakeMachine(), packages: async () => { throw error; } } });
+    ui.jobs.start('refresh');
+    await ui.jobs.settled();
+    assert.equal(ui.jobs.list()[0].state, state);
+  }
 });
 
 test('nothing listening means no service, and no proof file is left behind', async (t) => {

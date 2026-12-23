@@ -108,7 +108,7 @@ export async function startUi({ home, env = process.env, port = 8093, machine, c
   const links = new Map(); // one-time sign-in token -> expiry
   const getMachine = () => machine ?? createMachineClient({ home, key: loadKey(home, 'channel'), dir: channelDir(env) });
   const jobs = createJobs({ getMachine, getCatalogKey: () => catalogKey ?? loadKey(home, 'catalog') });
-  const signIn = createSignIn({ uids, now });
+  const signIn = createSignIn({ uids, port: () => server.address().port, now });
   const newLink = () => {
     for (const [k, until] of links) if (until < now()) links.delete(k);
     const k = token();

@@ -5,16 +5,18 @@
 // owns it. Only then does the service hand out a one-time sign-in link.
 //
 //   POST /local/challenge            -> { path, nonce, key }
-//   (the command writes nonce to path)
+//   (the command writes the nonce and the port it asked to path)
 //   POST /local/sign-in {nonce, key} -> { url }
 //
 // Allowed: the account Machine runs as (the Homebrew owner, whose packages
 // and settings the UI changes), root, and the account HQ itself runs as. The
-// file is world-readable and names only the nonce; key never leaves the
-// caller, so another account that sees the file can't use it. Requiring one
-// link and the nonce as content stops a hard link to someone else's file.
+// file is world-readable and holds only the nonce and the port; key never
+// leaves the caller, so another account that sees the file can't use it. The
+// port stops another account's server from passing on HQ's challenge as its
+// own and signing in with the answer. Requiring one link and this content
+// stops a hard link to someone else's file.
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,8 +24,10 @@ import { join } from 'node:path';
 const CHALLENGE_MS = 30_000;
 const MAX_CHALLENGES = 64;
 const NONCE = /^[A-Za-z0-9_-]{32}$/;
+const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 export const PROOF_DIR = process.platform === 'darwin' ? '/private/tmp' : '/tmp';
 const proofPath = (nonce) => join(PROOF_DIR, `agent-bot-hq-signin-${nonce}`);
+export const proofText = (nonce, port) => `${nonce} ${port}`;
 
 // The accounts the UI opens for.
 export function allowedUids(channel) {
@@ -32,7 +36,8 @@ export function allowedUids(channel) {
   return uids;
 }
 
-export function createSignIn({ uids, now = Date.now }) {
+// port: the port this service listens on.
+export function createSignIn({ uids, port, now = Date.now }) {
   const open = new Map(); // nonce -> { key, until }
   return {
     challenge() {
@@ -56,7 +61,8 @@ export function createSignIn({ uids, now = Date.now }) {
       try { fd = openSync(proofPath(nonce), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return false; }
       try {
         const st = fstatSync(fd);
-        return st.isFile() && st.nlink === 1 && st.size === nonce.length && uids().has(st.uid) && readFileSync(fd, 'utf8') === nonce;
+        const want = proofText(nonce, port());
+        return st.isFile() && st.nlink === 1 && st.size === want.length && uids().has(st.uid) && readFileSync(fd, 'utf8') === want;
       } catch { return false; } finally { closeSync(fd); }
     },
   };
@@ -90,14 +96,20 @@ export async function requestLink(port) {
   const { nonce, key } = ch.json ?? {};
   if (ch.status !== 200 || typeof nonce !== 'string' || !NONCE.test(nonce)) throw new Error(`port ${port} is in use by something that is not HQ; use --port to pick another`);
   const path = proofPath(nonce);
-  writeFileSync(path, nonce, { flag: 'wx', mode: 0o644 });
+  const fd = openSync(path, 'wx', 0o644);
   try {
+    try {
+      fchmodSync(fd, 0o644); // the HQ account reads it, whatever the umask
+      writeFileSync(fd, proofText(nonce, port));
+    } finally { closeSync(fd); }
     const got = await post(port, '/local/sign-in', { nonce, key });
     if (got.status === 403) {
       throw new Error("HQ's local UI opens only for the account that owns Homebrew on this Mac. Run this from that account, or with sudo");
     }
     const url = got.json?.url;
-    if (got.status !== 200 || typeof url !== 'string' || !url.startsWith(`http://127.0.0.1:${port}/auth?token=`)) throw new Error('HQ did not return a sign-in link');
+    // The link goes into a page openLink opens, so nothing but a link passes.
+    const token = typeof url === 'string' ? url.slice(-43) : '';
+    if (got.status !== 200 || !TOKEN.test(token) || url !== `http://127.0.0.1:${port}/auth?token=${token}`) throw new Error('HQ did not return a sign-in link');
     return url;
   } finally { unlinkSync(path); }
 }
