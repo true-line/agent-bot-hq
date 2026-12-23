@@ -78,3 +78,32 @@ jobs:
           AGENT_BOT_INTEROP_FORMULA: hello
           HOMEBREW_NO_AUTO_UPDATE: '1'
         run: tests/macos-service-ci.sh
+  packages:
+    name: Homebrew packages install, set up, and remove completely (macOS)
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      MACHINE_REVISION: 6c44929c3d8accb0101089e40426a4dc7881fe59
+    steps:
+      - name: Check out the event revision
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git fetch -q --no-tags --depth=1 "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+      - name: Fetch the pinned Machine source
+        run: |
+          machine="$RUNNER_TEMP/machine"
+          git init -q "$machine"
+          git -C "$machine" fetch -q --no-tags --depth=1 https://github.com/true-line/agent-bot-machine.git "$MACHINE_REVISION"
+          git -C "$machine" checkout -q --detach FETCH_HEAD
+      - name: Install Machine's Go toolchain
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: ${{ runner.temp }}/machine/go.mod
+          cache: false
+      - name: Install both packages, set up, install through HQ, remove everything and compare the Mac
+        env:
+          MM_KEYD_CUSTODY_TEST: '1'
+        run: bash "$RUNNER_TEMP/machine/tests/fixtures/with-keyd-test-keychain.sh" bash tests/macos-homebrew-ci.sh "$RUNNER_TEMP/machine"

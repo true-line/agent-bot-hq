@@ -1,30 +1,57 @@
 // Install HQ as a macOS LaunchDaemon that runs as the _agent-bot-hq
 // service account. Machine creates that account (managed-machine members
 // plan, then sudo managed-machine members apply <plan-id> --admin); this
-// module only installs HQ's code and the launchd job, then prints the one
-// command that pairs HQ with Machine.
+// module installs HQ's code and the launchd job, prints the one command that
+// pairs HQ with Machine, and removes all of it again. setup.mjs runs the
+// whole sequence for a person.
 //
 // The code is copied to a root-owned directory, so the service account can
 // run it but not change it. HQ's keys live in the account's own home.
 import { execFileSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 export const LABEL = 'ai.true-line.agent-bot-hq-core';
 export const ACCOUNT = '_agent-bot-hq';
 export const PLIST = `/Library/LaunchDaemons/${LABEL}.plist`;
 export const CODE_DIR = '/Library/Application Support/agent-bot-hq';
-// The parts of this package the HQ core loads.
+// What Machine gives the account it creates; removal checks all of it.
+const ACCOUNT_HOME = '/var/agent-bot-hq';
+const ACCOUNT_ROLE = 'Agent Bot HQ';
+// The parts of this package the HQ core loads. ui/ is the built web UI, which
+// a source checkout does not have.
 export const PARTS = ['core', 'hq', 'sdk', 'governance', 'package.json'];
+const OPTIONAL_PARTS = ['ui'];
 
 const SOURCE = dirname(dirname(fileURLToPath(import.meta.url)));
 
 const xml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-export function plist({ node, codeDir = CODE_DIR, home, env = {} }) {
+// The Homebrew link this package runs from, or null outside Homebrew.
+export function homebrewPackage(source = SOURCE, exists = existsSync) {
+  for (const prefix of ['/opt/homebrew', '/usr/local']) {
+    const opt = `${prefix}/opt/agent-bot-hq`;
+    if (source.startsWith(`${prefix}/Cellar/agent-bot-hq/`) && exists(opt)) return opt;
+  }
+  return null;
+}
+
+// A plain "brew uninstall" runs none of our code, and the service runs from
+// its own copy. It stops when the package has been gone for two checks in a
+// row; launchd then leaves it stopped, because KeepAlive names the same path.
+export async function untilPackageRemoved(path, { signal, every = 30_000, exists = existsSync } = {}) {
+  for (let missing = 0; missing < 2;) {
+    await sleep(every, undefined, { signal, ref: false });
+    missing = exists(path) ? 0 : missing + 1;
+  }
+}
+
+export function plist({ node, codeDir = CODE_DIR, home, env = {}, packagePath = null }) {
   const args = [node, join(codeDir, 'core', 'main.mjs'), 'run'];
-  const vars = { HOME: home, PATH: '/usr/bin:/bin:/usr/sbin:/sbin', ...env };
+  const vars = { HOME: home, PATH: '/usr/bin:/bin:/usr/sbin:/sbin', ...(packagePath && { AGENT_BOT_HQ_PACKAGE: packagePath }), ...env };
+  const keepAlive = packagePath ? `<dict><key>PathState</key><dict><key>${xml(packagePath)}</key><true/></dict></dict>` : '<true/>';
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -42,7 +69,7 @@ ${Object.entries(vars).map(([k, v]) => `    <key>${xml(k)}</key><string>${xml(v)
   </dict>
   <key>WorkingDirectory</key><string>${xml(home)}</string>
   <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
+  <key>KeepAlive</key>${keepAlive}
   <key>ThrottleInterval</key><integer>30</integer>
   <key>StandardOutPath</key><string>${xml(join(home, 'hq.log'))}</string>
   <key>StandardErrorPath</key><string>${xml(join(home, 'hq.log'))}</string>
@@ -74,7 +101,7 @@ export function stableNode(execPath = process.execPath, exists = existsSync) {
 function copyCode(codeDir) {
   rmSync(codeDir, { recursive: true, force: true });
   mkdirSync(codeDir, { recursive: true, mode: 0o755 });
-  for (const part of PARTS) {
+  for (const part of [...PARTS, ...OPTIONAL_PARTS.filter((p) => existsSync(join(SOURCE, p)))]) {
     cpSync(join(SOURCE, part), join(codeDir, part), {
       recursive: true,
       filter: (src) => !/(^|\/)(node_modules|\.git)(\/|$)/.test(src),
@@ -94,7 +121,29 @@ function requireRoot() {
   if (process.getuid() !== 0) throw new Error('run this with sudo');
 }
 
-export function install({ codeDir = CODE_DIR, env = {} } = {}) {
+// The web UI settings a person may set in their shell. The service keeps them
+// in its plist; a later install without them keeps what was saved.
+export function uiSettings(env, saved = {}) {
+  const out = {};
+  for (const name of ['AGENT_BOT_HQ_UI', 'AGENT_BOT_HQ_UI_PORT']) {
+    const value = env[name] ?? saved[name];
+    if (value !== undefined) out[name] = value;
+  }
+  const port = out.AGENT_BOT_HQ_UI_PORT;
+  if (port !== undefined && !(/^\d+$/.test(port) && port >= 1024 && port <= 65535)) {
+    throw new Error(`AGENT_BOT_HQ_UI_PORT must be a port from 1024 to 65535, not "${port}"`);
+  }
+  return out;
+}
+
+function savedEnv() {
+  if (!existsSync(PLIST)) return {};
+  try {
+    return JSON.parse(execFileSync('/usr/bin/plutil', ['-extract', 'EnvironmentVariables', 'json', '-o', '-', PLIST], { encoding: 'utf8' }));
+  } catch { return {}; }
+}
+
+export function install({ codeDir = CODE_DIR, env = uiSettings(process.env, savedEnv()) } = {}) {
   requireRoot();
   const home = accountHome();
   if (!home) {
@@ -114,7 +163,7 @@ export function install({ codeDir = CODE_DIR, env = {} } = {}) {
   copyCode(codeDir);
   // HQ makes its channel key in its own home, as its own account.
   const pair = JSON.parse(asAccount(home, node, codeDir, ['pair', '--json']));
-  writeFileSync(PLIST, plist({ node, codeDir, home, env }), { mode: 0o644 });
+  writeFileSync(PLIST, plist({ node, codeDir, home, env, packagePath: homebrewPackage() }), { mode: 0o644 });
   // writeFileSync keeps an existing file's mode; set it on a reinstall too.
   execFileSync('/usr/sbin/chown', ['root:wheel', PLIST]);
   chmodSync(PLIST, 0o644);
@@ -130,6 +179,58 @@ export function uninstall({ codeDir = CODE_DIR } = {}) {
   // The account and HQ's keys stay: Machine created the account, and the
   // keys are what Machine and Harbor know this HQ by.
   return { label: LABEL, removed: [PLIST, codeDir] };
+}
+
+const quiet = (cmd, args) => {
+  try { execFileSync(cmd, args, { stdio: 'ignore' }); return 0; } catch (e) { return e.status ?? -1; }
+};
+
+function accountAttr(record, name) {
+  try {
+    const out = execFileSync('/usr/bin/dscl', ['.', '-read', record, name], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    return out.slice(out.indexOf(':') + 1).trim();
+  } catch (e) {
+    if (`${e.stdout}${e.stderr}`.includes('eDSRecordNotFound')) return null;
+    throw e;
+  }
+}
+
+function deleteRecord(record) {
+  try { execFileSync('/usr/bin/dscl', ['.', '-delete', record], { stdio: 'pipe' }); } catch {
+    throw new Error(`macOS refused to delete ${record}. Give your terminal Full Disk Access in System Settings > Privacy & Security, then run this again`);
+  }
+}
+
+// Remove the service and everything else HQ keeps outside its package: its
+// code, and the _agent-bot-hq account with its home, keys and log. The
+// account goes only while it still looks like the one Machine creates.
+export async function purge() {
+  uninstall();
+  const user = `/Users/${ACCOUNT}`;
+  const uid = accountAttr(user, 'UniqueID');
+  if (uid !== null) {
+    if (!/^3\d\d$/.test(uid) || accountAttr(user, 'NFSHomeDirectory') !== ACCOUNT_HOME || accountAttr(user, 'RealName') !== ACCOUNT_ROLE) {
+      throw new Error(`${ACCOUNT} is not the account Machine creates; it was kept`);
+    }
+    // The account's helpers, such as cfprefsd, outlive the HQ job.
+    quiet('/bin/launchctl', ['bootout', `user/${uid}`]);
+    for (let i = 0; quiet('/usr/bin/pkill', ['-KILL', '-U', uid]) !== 1; i++) {
+      if (i === 50) throw new Error(`processes of ${ACCOUNT} are still running`);
+      await sleep(100);
+    }
+    // macOS makes a per-account temporary directory on demand.
+    const temp = '/private/var/folders';
+    for (const a of readdirSync(temp)) {
+      for (const b of readdirSync(join(temp, a))) {
+        const dir = join(temp, a, b);
+        if (lstatSync(dir).uid === Number(uid)) rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    deleteRecord(user);
+  }
+  if (accountAttr(`/Groups/${ACCOUNT}`, 'RealName') === ACCOUNT_ROLE) deleteRecord(`/Groups/${ACCOUNT}`);
+  rmSync(ACCOUNT_HOME, { recursive: true, force: true });
+  return { label: LABEL, removed: [PLIST, CODE_DIR, ACCOUNT, ACCOUNT_HOME] };
 }
 
 export function status() {

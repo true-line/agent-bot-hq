@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { homebrewPackage, plist, uiSettings, untilPackageRemoved } from '../core/service.mjs';
+import { clearHomebrewTraces, field, reason, setup, uninstall } from '../core/setup.mjs';
+
+const MACHINE = '/opt/homebrew/bin/managed-machine';
+const DAEMON = '/Library/LaunchDaemons/dev.qwts.agent-machine.plist';
+
+function mac({ present = [MACHINE], account = false, answer = 'remove', packaged = '/opt/homebrew/opt/agent-bot-hq', statusFailures = 0, env = {} } = {}) {
+  const ran = [];
+  return {
+    ran,
+    env,
+    checkCaller() {},
+    say() {},
+    sleep: async () => {},
+    exists: (p) => present.includes(p),
+    accountHome: () => (account ? '/var/agent-bot-hq' : null),
+    homebrewPackage: () => packaged,
+    clearHomebrewTraces: () => ran.push('clear Homebrew traces'),
+    ask: async () => answer,
+    exec(cmd, args) {
+      const line = [cmd, ...args].join(' ').replace(process.execPath, 'node').replace(/\S*\/core\/main\.mjs/, 'hq');
+      ran.push(line);
+      if (line.includes('members plan')) return '{"plan_id":"p1"}\n';
+      if (line.includes('service install')) {
+        return JSON.stringify({ label: 'l', account: '_agent-bot-hq', home: '/var/agent-bot-hq', code: '/c', node: '/n', pair: { command: 'managed-machine daemon pair --client agent-daemon' } });
+      }
+      if (line.includes('machine status')) {
+        if (statusFailures-- > 0) throw new Error('not yet');
+        return '{"machine":{"state":"reported"}}';
+      }
+      return '';
+    },
+  };
+}
+
+test('setup runs every step once on a clean Mac, and waits for Machine to answer', async () => {
+  const m = mac({ statusFailures: 3 });
+  assert.equal((await setup(m)).machine, 'reported');
+  assert.deepEqual(m.ran.slice(0, 6), [
+    `${MACHINE} daemon install --json`,
+    `/usr/bin/sudo ${MACHINE} system-daemon install --json`,
+    `${MACHINE} members plan --json`,
+    `/usr/bin/sudo ${MACHINE} members apply p1 --admin --json`,
+    '/usr/bin/sudo node hq service install --json',
+    `${MACHINE} daemon pair --client agent-daemon --json`,
+  ]);
+  assert.equal(m.ran.length, 10);
+});
+
+test('setup again only refreshes the service and the pairing', async () => {
+  const m = mac({ present: [MACHINE, DAEMON], account: true });
+  await setup(m);
+  assert.equal(m.ran.length, 3);
+  assert.match(m.ran[0], /service install/);
+});
+
+test('setup hands the web UI settings to the service through sudo', async () => {
+  const m = mac({ present: [MACHINE, DAEMON], account: true, env: { AGENT_BOT_HQ_UI_PORT: '8100', OTHER: 'x' } });
+  await setup(m);
+  assert.equal(m.ran[0], '/usr/bin/sudo /usr/bin/env AGENT_BOT_HQ_UI_PORT=8100 node hq service install --json');
+});
+
+test('the service keeps saved web UI settings until new ones are given', () => {
+  const saved = { HOME: '/h', AGENT_BOT_HQ_UI: 'off', AGENT_BOT_HQ_UI_PORT: '8100' };
+  assert.deepEqual(uiSettings({}, saved), { AGENT_BOT_HQ_UI: 'off', AGENT_BOT_HQ_UI_PORT: '8100' });
+  assert.deepEqual(uiSettings({ AGENT_BOT_HQ_UI: 'on' }, saved), { AGENT_BOT_HQ_UI: 'on', AGENT_BOT_HQ_UI_PORT: '8100' });
+  assert.deepEqual(uiSettings({}), {});
+  for (const bad of ['', '80', '70000', '8100x']) assert.throws(() => uiSettings({ AGENT_BOT_HQ_UI_PORT: bad }), /must be a port/);
+});
+
+test('setup names the missing Machine package', async () => {
+  await assert.rejects(setup(mac({ present: [] })), /brew install true-line\/agent-bot-machine\/managed-machine/);
+});
+
+test('uninstall changes nothing without the typed word', async () => {
+  const m = mac({ answer: 'yes', present: [MACHINE, DAEMON], account: true });
+  await assert.rejects(uninstall({}, m), /nothing was removed/);
+  assert.deepEqual(m.ran, []);
+});
+
+test('uninstall revokes the pairing, purges as root, then removes the package', async () => {
+  const m = mac({ present: [MACHINE, DAEMON], account: true });
+  await uninstall({}, m);
+  assert.deepEqual(m.ran, [
+    `${MACHINE} daemon revoke-hq --json`,
+    '/usr/bin/sudo node hq service purge --json',
+    '/opt/homebrew/bin/brew uninstall --formula true-line/agent-bot-machine/agent-bot-hq',
+    'clear Homebrew traces',
+  ]);
+  const alone = mac({ present: [], packaged: null });
+  await uninstall({ yes: true }, alone);
+  assert.deepEqual(alone.ran, ['/usr/bin/sudo node hq service purge --json']);
+});
+
+test('field reads nested and line-delimited JSON, and refuses a missing name', () => {
+  assert.equal(field('{"a":{"plan_id":"x"}}', 'plan_id'), 'x');
+  assert.equal(field('{"a":1}\n{"plan_id":"y"}\n', 'plan_id'), 'y');
+  assert.throws(() => field('{}', 'plan_id'), /did not report plan_id/);
+});
+
+test('a failed step reports the reason the command gave', () => {
+  assert.equal(reason('{"error":"no node"}\n'), 'no node');
+  assert.equal(reason('{"diagnostic":"MM_X","message":"not paired"}\n'), 'not paired');
+  assert.equal(reason('{\n  "records": []\n}\n'), undefined);
+  assert.equal(reason(''), undefined);
+});
+
+test('only HQ\'s own Homebrew download, log and lock are cleared', () => {
+  const root = mkdtempSync(join(tmpdir(), 'hq-traces-'));
+  try {
+    const dirs = ['Library/Caches/Homebrew/downloads', 'Library/Logs/Homebrew', 'var/homebrew/locks'].map((d) => join(root, d));
+    for (const d of dirs) mkdirSync(d, { recursive: true });
+    for (const n of ['0a--agent-bot-hq-0.1.0.tar.gz', '0b--hello-2.12.tar.gz']) writeFileSync(join(dirs[0], n), '');
+    for (const n of ['agent-bot-hq', 'hello']) mkdirSync(join(dirs[1], n));
+    for (const n of ['agent-bot-hq.formula.lock', 'managed-machine.formula.lock']) writeFileSync(join(dirs[2], n), '');
+    clearHomebrewTraces(root, root);
+    assert.deepEqual(dirs.map((d) => readdirSync(d)), [['0b--hello-2.12.tar.gz'], ['hello'], ['managed-machine.formula.lock']]);
+    clearHomebrewTraces(join(root, 'absent'), join(root, 'absent'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a packaged service is tied to its Homebrew link', async () => {
+  const opt = '/opt/homebrew/opt/agent-bot-hq';
+  assert.equal(homebrewPackage('/opt/homebrew/Cellar/agent-bot-hq/0.1.0/libexec', () => true), opt);
+  assert.equal(homebrewPackage('/Users/a/src/agent-bot-hq', () => true), null);
+  assert.match(plist({ node: '/n', home: '/h', packagePath: opt }), /PathState<\/key><dict><key>\/opt\/homebrew\/opt\/agent-bot-hq<\/key><true\/>/);
+  assert.match(plist({ node: '/n', home: '/h' }), /<key>KeepAlive<\/key><true\/>/);
+  // One miss is an upgrade relinking the package; two in a row is a removal.
+  const seen = [true, false, true, false, false];
+  const keep = setTimeout(() => {}, 5000);
+  await untilPackageRemoved(opt, { every: 1, exists: () => seen.shift() });
+  clearTimeout(keep);
+  assert.equal(seen.length, 0);
+});

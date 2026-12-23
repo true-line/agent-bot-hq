@@ -6,6 +6,26 @@ This core does not load anything under `hq/`. That tree is the earlier Stage 2a 
 
 No dependencies; Node 20 or later.
 
+## Install (macOS)
+
+```sh
+brew tap true-line/agent-bot-machine https://github.com/true-line/agent-bot-machine.git
+brew install managed-machine agent-bot-hq
+agent-bot-hq setup
+```
+
+These commands work once the pilot release and its formula are published; until then, `scripts/package-core.sh` and `scripts/core-formula.sh` build a local package. Run them in the account that owns Homebrew. `setup` starts Machine, creates the `_agent-bot-hq` account, installs the HQ service and pairs the two. It asks for a password through `sudo` for three things: Machine's LaunchDaemon, the account, and HQ's LaunchDaemon. Run `setup` again after `brew upgrade` to refresh the service's code, or after a failure to carry on. To move the web UI to another port, run `AGENT_BOT_HQ_UI_PORT=8100 agent-bot-hq setup`; `AGENT_BOT_HQ_UI=off` turns it off and `on` brings it back. The service remembers both. The sections below describe the same steps one at a time.
+
+## Uninstall (macOS)
+
+| Command | What goes |
+|---|---|
+| `managed-machine uninstall --all` | Machine and HQ, with everything below, and Machine's secrets, keys and state |
+| `agent-bot-hq uninstall` | HQ only: its service, account, keys, Harbor connection, pairing and package |
+| `brew uninstall agent-bot-hq` | The package only. The service notices within about a minute and stops, but its files and account stay |
+
+The first two list what will be destroyed and wait for you to type `remove`; `--yes` skips the question. Packages Machine installed for you stay. After a plain `brew uninstall`, install the package again and run the full command to clear the rest. macOS may refuse to delete the account unless the terminal has Full Disk Access.
+
 ## Pair with Machine
 
 In the account HQ runs in (on a Mac with Machine installed, the `_agent-bot-hq` service account):
@@ -51,7 +71,7 @@ sudo managed-machine members apply <plan-id> --admin
 sudo agent-bot-hq service install
 ```
 
-`service install` copies HQ's code to `/Library/Application Support/agent-bot-hq` (owned by root, so the service account can't change it), makes HQ's channel key in the account's home, starts the job `ai.true-line.agent-bot-hq-core`, and prints the `managed-machine daemon pair` command for the admin to run. `service status` shows the job, and `sudo agent-bot-hq service uninstall` removes the job and code but keeps the account and keys. To run an HQ command as the service account, use `sudo -u _agent-bot-hq -H agent-bot-hq <command>`.
+`service install` copies HQ's code to `/Library/Application Support/agent-bot-hq` (owned by root, so the service account can't change it), makes HQ's channel key in the account's home, starts the job `ai.true-line.agent-bot-hq-core`, and prints the `managed-machine daemon pair` command for the admin to run. `service status` shows the job, and `sudo agent-bot-hq service uninstall` removes the job and code but keeps the account and keys; `service purge` removes those too. To run an HQ command as the service account, use `sudo -u _agent-bot-hq -H agent-bot-hq <command>`.
 
 ## Local UI
 
@@ -84,6 +104,7 @@ Only Host `127.0.0.1` or `localhost` on that port is answered. The API needs the
 | `signin.mjs` | Which account may open the local UI, and the `ui` command's side of it |
 | `packages.mjs` | Install, upgrade and refresh jobs through Machine |
 | `service.mjs` | The macOS LaunchDaemon install in the `_agent-bot-hq` account |
+| `setup.mjs` | `setup` and `uninstall`: Machine, the account, the service and pairing in one command |
 | `machine.mjs` | Machine channel client: signed requests, verified replies, the daemon key pin |
 | `catalog.mjs` | The `agent-bot-catalog/1` envelope Machine accepts |
 | `harbor.mjs` | Harbor enrollment and check-in, reusing `hq/enrollment.mjs` and `hq/signer.mjs` |

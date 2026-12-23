@@ -8,9 +8,12 @@ import { ensureHome as loadHome, fingerprint, hqHome, loadKey } from './keys.mjs
 import { channelDir, createMachineClient, MachineRefused } from './machine.mjs';
 import { brewApply } from './packages.mjs';
 import * as service from './service.mjs';
+import * as lifecycle from './setup.mjs';
 
 const USAGE = `usage: agent-bot-hq <command> [--json]
 
+  setup                  (macOS) start Machine and HQ as services and pair them; asks for your password
+  uninstall [--yes]      (macOS) remove HQ completely: service, account, keys, pairing and package
   pair                   show HQ's channel key and the command that pairs it with Machine
   machine status         ask Machine for its status over the signed channel
   brew install FORMULA   ask Machine to install one Homebrew formula
@@ -25,6 +28,7 @@ const USAGE = `usage: agent-bot-hq <command> [--json]
   run                    stay running: serve the local UI and check in to Harbor
   service install        (macOS, sudo) run HQ as a LaunchDaemon in the _agent-bot-hq account
   service uninstall      (macOS, sudo) remove that LaunchDaemon; the account and keys stay
+  service purge          (macOS, sudo) remove the LaunchDaemon, the account and the keys
   service status         show whether the LaunchDaemon is installed and running
 
 HQ keeps its keys in $AGENT_BOT_HQ_HOME (default ~/.agent-bot-hq).
@@ -146,13 +150,28 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
     return 0;
   }
 
-  if (cmd === 'service' && ['install', 'uninstall', 'status'].includes(sub) && !arg) {
-    const result = service[sub]();
+  if (cmd === 'setup' && !sub) {
+    const result = await lifecycle.setup();
+    print(lifecycle.setupText(result), result);
+    return 0;
+  }
+
+  if (cmd === 'uninstall' && (!sub || sub === '--yes') && !arg) {
+    const result = await lifecycle.uninstall({ yes: sub === '--yes' });
+    print('HQ is removed. Machine and the packages it installed stay; "managed-machine uninstall --all" removes Machine too.\n'
+      + 'If this Mac was connected to Harbor, remove it there under Devices.', result);
+    return 0;
+  }
+
+  if (cmd === 'service' && ['install', 'uninstall', 'purge', 'status'].includes(sub) && !arg) {
+    const result = await service[sub]();
     if (sub === 'install') {
       print(`HQ runs as ${result.account} (job ${result.label}, home ${result.home}).\n\n`
         + `As the Mac's admin (the account that owns Homebrew), pair it with Machine:\n\n  ${result.pair.command}\n`, result);
     } else if (sub === 'uninstall') {
       print(`Removed ${result.label}. The ${service.ACCOUNT} account and HQ's keys stay.`, result);
+    } else if (sub === 'purge') {
+      print(`Removed ${result.label}, the ${service.ACCOUNT} account and HQ's keys.`, result);
     } else {
       print(`${result.label}: ${result.state}`, result);
     }
@@ -181,6 +200,7 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
     const timer = setInterval(tick, CHECK_IN_MS);
     await new Promise((resolve) => {
       for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, resolve);
+      if (env.AGENT_BOT_HQ_PACKAGE) service.untilPackageRemoved(env.AGENT_BOT_HQ_PACKAGE).then(resolve);
     });
     clearInterval(timer);
     await ui?.close();
