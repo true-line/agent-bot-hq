@@ -23,26 +23,27 @@ jobs:
     name: Build the web UI
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # Holds AGENT_BOT_DEPLOY_KEY, a read-only key for agent-bot. Main only.
+    # Holds the release App's credentials, as in agent-bot-machine. Main only.
     environment: release
     steps:
+      # A short-lived token that can only read agent-bot.
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: chores
+        with:
+          client-id: ${{ secrets.CHORES_DUMB_CLIENT_ID }}
+          private-key: ${{ secrets.CHORES_DUMB_PRIVATE_KEY }}
+          owner: true-line
+          repositories: agent-bot
+          permission-contents: read
       - name: Fetch the web UI source
         env:
-          DEPLOY_KEY: ${{ secrets.AGENT_BOT_DEPLOY_KEY }}
+          TOKEN: ${{ steps.chores.outputs.token }}
           REVISION: ${{ inputs.ui_revision }}
         run: |
           [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || { echo 'ui_revision must be a full commit' >&2; exit 1; }
-          [[ -n "$DEPLOY_KEY" ]] || { echo 'the release environment has no AGENT_BOT_DEPLOY_KEY' >&2; exit 1; }
-          umask 077
-          ssh="$(mktemp -d)"
-          trap 'rm -rf "$ssh"' EXIT
-          printf '%s\n' "$DEPLOY_KEY" > "$ssh/key"
-          curl -fsSL https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' > "$ssh/known_hosts"
-          export GIT_SSH_COMMAND="ssh -i $ssh/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$ssh/known_hosts -o StrictHostKeyChecking=yes"
           git init -q source
-          git -C source fetch -q --no-tags --depth=1 git@github.com:true-line/agent-bot.git "$REVISION"
+          git -C source fetch -q --no-tags --depth=1 "https://x-access-token:${TOKEN}@github.com/true-line/agent-bot.git" "$REVISION"
           git -C source checkout -q FETCH_HEAD -- web
-      # The key is gone before any dependency's code runs.
       - name: Build
         working-directory: source/web
         env:
