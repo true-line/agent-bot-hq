@@ -8,13 +8,14 @@ No dependencies; Node 20 or later.
 
 ## Install (macOS)
 
+Install Machine v0.12.8 or later with [its installer](https://github.com/true-line/agent-bot-machine#install-on-a-fresh-mac), which also adds the Homebrew tap. Then:
+
 ```sh
-brew tap true-line/agent-bot-machine https://github.com/true-line/agent-bot-machine.git
-brew install managed-machine agent-bot-hq
+brew install true-line/agent-bot-machine/agent-bot-hq
 agent-bot-hq setup
 ```
 
-These commands work once the pilot release and its formula are published; until then, `scripts/package-core.sh` and `scripts/core-formula.sh` build a local package. Run them in the account that owns Homebrew. `setup` starts Machine, creates the `_agent-bot-hq` account, installs the HQ service and pairs the two. It asks for a password through `sudo` for three things: Machine's LaunchDaemon, the account, and HQ's LaunchDaemon. Run `setup` again after `brew upgrade` to refresh the service's code, or after a failure to carry on. To move the web UI to another port, run `AGENT_BOT_HQ_UI_PORT=8100 agent-bot-hq setup`; `AGENT_BOT_HQ_UI=off` turns it off and `on` brings it back. The service remembers both. The sections below describe the same steps one at a time.
+Run these in the account that owns Homebrew. To try a local change instead, `scripts/package-core.sh` and `scripts/core-formula.sh` build a package from source. `setup` starts Machine, creates the `_agent-bot-hq` account, installs the HQ service and pairs the two. It asks for a password through `sudo` for three things: Machine's LaunchDaemon, the account, and HQ's LaunchDaemon. Run `setup` again after `brew upgrade` to refresh the service's code, or after a failure to carry on. To move the web UI to another port, run `AGENT_BOT_HQ_UI_PORT=8100 agent-bot-hq setup`; `AGENT_BOT_HQ_UI=off` turns it off and `on` brings it back. The service remembers both. The sections below describe the same steps one at a time.
 
 ## Uninstall (macOS)
 
