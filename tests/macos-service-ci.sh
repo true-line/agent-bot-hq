@@ -112,6 +112,31 @@ package "$FORMULA" | jq -e --arg v "$NEW" '.version == $v and (.outdated | not)'
 [[ "$(brew list --versions "$FORMULA")" == *"$NEW"* ]]
 job refresh '' done
 
+step 'The UI API changes real Dock and Finder settings and restarts both'
+post() { curl -fsS -b "$JAR" -H "Origin: $UI" -H "X-CSRF-Token: $CSRF" -d "$2" "$UI/api/hq/settings/$1"; }
+setting() { post defaults "{\"domain\":\"$1\",\"key\":\"$2\",\"type\":\"$3\",\"value\":\"$4\"}" | jq -c .; }
+# A default that is not set reads as not set, not as an error.
+curl -fsS -b "$JAR" "$UI/api/hq/settings/defaults?domain=com.apple.dock&key=agent-bot-ci-unset" | jq -e '.exists == false'
+curl -fsS -b "$JAR" "$UI/api/hq/settings/defaults?domain=ai.true-line.agent-bot-hq.unset&key=x" | jq -e '.exists == false'
+setting com.apple.dock orientation string left
+setting com.apple.dock autohide bool true
+setting com.apple.finder ShowPathbar bool true
+setting NSGlobalDomain AppleShowAllExtensions bool true
+[[ "$(defaults read com.apple.dock orientation)" == left ]]
+[[ "$(defaults read com.apple.dock autohide)" == 1 ]]
+[[ "$(defaults read com.apple.finder ShowPathbar)" == 1 ]]
+[[ "$(defaults read NSGlobalDomain AppleShowAllExtensions)" == 1 ]]
+for app in Dock Finder; do
+  old="$(pgrep -u "$(id -u)" -x "$app")" || { echo "$app is not running here" >&2; exit 1; }
+  post relaunch "{\"app\":\"$app\"}" | jq -e '.state == "relaunched"'
+  new=''
+  for _ in $(seq 30); do new="$(pgrep -u "$(id -u)" -x "$app" || true)"; [[ -n "$new" && "$new" != "$old" ]] && break; sleep 1; done
+  [[ -n "$new" && "$new" != "$old" ]] || { echo "$app did not start again" >&2; exit 1; }
+done
+# The restarted Dock and Finder kept what was saved.
+[[ "$(defaults read com.apple.dock orientation)" == left ]]
+[[ "$(defaults read com.apple.finder ShowPathbar)" == 1 ]]
+
 step 'An HQ key Machine has not paired is refused'
 if "$NODE" "$ROOT/core/main.mjs" machine status --json >/dev/null 2>&1; then echo 'unpaired account reached Machine' >&2; exit 1; fi
 

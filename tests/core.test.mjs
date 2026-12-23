@@ -136,6 +136,23 @@ test('pair, status and brew install run end to end against a paired Machine', as
   } finally { server.close(); }
 });
 
+test('a lost answer is told apart from a request that never reached Machine', async () => {
+  const dir = tmp();
+  writeFileSync(join(dir, 'daemon.pub'), daemon.publicKey);
+  const home = join(dir, 'hq');
+  const machine = createMachineClient({ home, key: loadKey(home, 'channel'), dir });
+  const write = () => machine.defaults('com.apple.dock', 'autohide', { type: 'bool', value: 'true' });
+  await assert.rejects(write(), (e) => e.sent === false);
+  let answer = '';
+  const server = createServer((sock) => sock.once('data', () => sock.end(answer)));
+  await new Promise((resolve) => server.listen(join(dir, 'daemon.sock'), resolve));
+  try {
+    await assert.rejects(write(), (e) => e.sent === true && /without a reply/.test(e.message));
+    answer = '{"ok":true}\n';
+    await assert.rejects(write(), (e) => e.sent === true && /incomplete/.test(e.message));
+  } finally { server.close(); }
+});
+
 test('HQ refuses a Machine whose daemon key changed after pinning', async () => {
   const dir = tmp();
   const home = join(dir, 'hq');

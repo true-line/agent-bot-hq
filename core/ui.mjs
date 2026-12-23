@@ -184,6 +184,11 @@ export async function startUi({ home, env = process.env, port = 8093, machine, c
         }
         return send(res, 202, { job: jobs.start(b.action, b.action === 'refresh' ? '' : b.name) });
       }
+      if (url.pathname === '/api/hq/settings/relaunch' && req.method === 'POST') {
+        const b = await readJson(req);
+        if (b?.app !== 'Dock' && b?.app !== 'Finder') return send(res, 400, { error: 'invalid', detail: 'app is Dock or Finder' });
+        return send(res, 200, await getMachine().relaunch(b.app));
+      }
       if (url.pathname === '/api/hq/settings/defaults') {
         const m = getMachine();
         if (req.method === 'GET') {
@@ -204,6 +209,8 @@ export async function startUi({ home, env = process.env, port = 8093, machine, c
       return send(res, 404, { error: 'not_found' });
     } catch (e) {
       if (e instanceof MachineRefused) return send(res, 502, { error: 'machine_refused', diagnostic: e.diagnostic, detail: e.reason });
+      // Machine may have made the change before its answer was lost.
+      if (e.sent && req.method === 'POST') return send(res, 502, { error: 'unconfirmed', detail: e.message });
       return send(res, e.status ?? 500, { error: e.status ? 'invalid' : 'internal', detail: e.message });
     }
   });
