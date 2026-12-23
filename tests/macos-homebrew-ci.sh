@@ -21,7 +21,15 @@ HQ=$P/bin/agent-bot-hq
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_INSTALL_CLEANUP=1
 step() { echo "--- $*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
-trap 'code=$?; [[ $code == 0 ]] || { sudo cat /var/agent-bot-hq/hq.log 2>/dev/null; sudo launchctl list | grep agent; ls -la /Library/LaunchDaemons; } || true; rm -rf "$WORK"; exit $code' EXIT
+crashes() {
+  local f
+  for f in "$HOME"/Library/Logs/DiagnosticReports/agent-bot-*.ips "$HOME"/Library/Logs/DiagnosticReports/managed-machine*.ips; do
+    [[ -f "$f" ]] || continue
+    echo "crash report: ${f##*/}"
+    tail -n +2 "$f" | jq -c '{captureTime, procLaunch, parentProc, exception, termination, asi, frames: (.usedImages as $images | [.threads[] | select(.triggered) | .frames[:25][] | {symbol, image: $images[.imageIndex].name}])}' || cat "$f"
+  done
+}
+trap 'code=$?; [[ $code == 0 ]] || { crashes; sudo cat /var/agent-bot-hq/hq.log 2>/dev/null; sudo launchctl list | grep agent; ls -la /Library/LaunchDaemons; } || true; rm -rf "$WORK"; exit $code' EXIT
 
 if [[ "$MACHINE_SRC" != published ]]; then
 step 'Build both packages from source into a local tap'
@@ -92,6 +100,11 @@ as_hq brew install hello --json | jq -e '.state == "applied"'
 brew list --versions hello
 
 if [[ "$MACHINE_SRC" == published ]]; then
+  step 'Machine stores secrets'
+  for store in file keychain; do printf 'a secret' | "$MM" secret put "ci-$store" --store "$store"; done
+  launchctl print "gui/$(id -u)/dev.qwts.agent-bot.keyd" | grep -E 'state =|last exit|runs =' || true
+  crashes
+
   step 'The web UI is in the package and signs in'
   link="$("$HQ" ui --json | jq -r .sign_in_url)"
   curl -fsSL -c "$WORK/cookies" -b "$WORK/cookies" "$link" > "$WORK/page"
