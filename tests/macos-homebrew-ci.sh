@@ -3,12 +3,14 @@
 # Install both, run "agent-bot-hq setup", have HQ install a package through
 # Machine, then remove HQ alone, set it up again, and remove everything. The
 # Mac must end as it began, except for the package HQ installed.
-# Run through agent-bot-machine's tests/fixtures/with-keyd-test-keychain.sh.
+# With a Machine checkout, both packages are built from source; run it through
+# that checkout's tests/fixtures/with-keyd-test-keychain.sh. With "published",
+# they come from the public installer and tap, as a person installs them.
 set -euo pipefail
 # The keychain wrapper sets 077. Homebrew needs the macOS default, or the
 # service account cannot run the node it installs.
 umask 022
-[[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && $# == 1 ]] || { echo 'expected a disposable runner and a Machine checkout' >&2; exit 1; }
+[[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && $# == 1 ]] || { echo 'expected a disposable runner and a Machine checkout, or "published"' >&2; exit 1; }
 MACHINE_SRC=$1
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 P=/opt/homebrew
@@ -21,6 +23,7 @@ step() { echo "--- $*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 trap 'code=$?; [[ $code == 0 ]] || { sudo cat /var/agent-bot-hq/hq.log 2>/dev/null; sudo launchctl list | grep agent; ls -la /Library/LaunchDaemons; } || true; rm -rf "$WORK"; exit $code' EXIT
 
+if [[ "$MACHINE_SRC" != published ]]; then
 step 'Build both packages from source into a local tap'
 version="$(cat "$MACHINE_SRC/VERSION")"
 mkdir -p "$WORK/machine" "$WORK/tap/Formula"
@@ -48,6 +51,7 @@ sha="$("$ROOT/scripts/package-core.sh" 0.0.1 "$WORK/agent-bot-hq-0.0.1.tar.gz")"
 git -C "$WORK/tap" init -q
 git -C "$WORK/tap" add .
 git -C "$WORK/tap" -c user.name=ci -c user.email=ci@invalid -c commit.gpgsign=false commit -qm 'Local packages'
+fi
 
 snapshot() {
   {
@@ -66,8 +70,15 @@ brew uninstall --force hello >/dev/null 2>&1 || true
 ours > "$WORK/before"
 
 step 'Install both packages'
-brew tap "$TAP" "file://$WORK/tap"
-brew install "$TAP/managed-machine" "$TAP/agent-bot-hq"
+if [[ "$MACHINE_SRC" == published ]]; then
+  curl --proto '=https' --proto-redir '=https' -fsSL https://raw.githubusercontent.com/true-line/agent-bot-machine/main/install.sh -o "$WORK/install.sh"
+  /bin/bash "$WORK/install.sh"
+  brew install "$TAP/agent-bot-hq"
+else
+  brew tap "$TAP" "file://$WORK/tap"
+  brew install "$TAP/managed-machine" "$TAP/agent-bot-hq"
+fi
+brew list --versions managed-machine agent-bot-hq
 brew test "$TAP/agent-bot-hq"
 
 step 'One command starts and pairs both services'
@@ -79,6 +90,14 @@ step 'HQ installs a package through Machine'
 as_hq() { (cd / && sudo -u _agent-bot-hq -H "$HQ" "$@"); }
 as_hq brew install hello --json | jq -e '.state == "applied"'
 brew list --versions hello
+
+if [[ "$MACHINE_SRC" == published ]]; then
+  step 'The web UI is in the package and signs in'
+  link="$("$HQ" ui --json | jq -r .sign_in_url)"
+  curl -fsSL -c "$WORK/cookies" -b "$WORK/cookies" "$link" > "$WORK/page"
+  grep -qi '<html' "$WORK/page" || fail 'the web UI page did not load'
+  curl -fsS -b "$WORK/cookies" "${link%%/auth*}/api/web/devices" | jq -e '.devices[0].machine == "reported"'
+fi
 
 step 'Setup is safe to run again'
 saved_port() { plutil -extract EnvironmentVariables.AGENT_BOT_HQ_UI_PORT raw /Library/LaunchDaemons/ai.true-line.agent-bot-hq-core.plist; }
@@ -109,5 +128,7 @@ step 'Remove everything'
 echo remove | "$MM" uninstall --all
 ours > "$WORK/after"
 if comm -13 "$WORK/before" "$WORK/after" | grep .; then fail 'the removal left something behind'; fi
+# The installer asks Homebrew to trust the tap, which a file's name won't show.
+if grep -rl "$TAP" "$HOME/.homebrew" "$HOME/.config/homebrew" "$P/etc" 2>/dev/null; then fail 'Homebrew still names the tap'; fi
 brew list --versions hello || fail 'the package installed on request was removed'
 echo PASS
