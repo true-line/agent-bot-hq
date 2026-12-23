@@ -33,8 +33,11 @@ function fakeMachine() {
       if (plan === 'plan-lost') throw new Error('Machine closed the channel without a reply');
       return 'applied';
     },
+    async relaunch(app) { calls.push(['relaunch', app]); return { state: 'relaunched' }; },
     async defaults(domain, key, write) {
       calls.push([domain, key, write]);
+      if (write?.value === 'lost') throw Object.assign(new Error('Machine closed the channel without a reply'), { sent: true });
+      if (write?.value === 'unreachable') throw Object.assign(new Error('Machine is not reachable'), { sent: false });
       if (write?.value === 'unreadable') return { state: 'unconfirmed', domain, key, exists: false, value: '' };
       if (write) store.set(`${domain} ${key}`, write);
       const v = store.get(`${domain} ${key}`);
@@ -110,6 +113,23 @@ test('settings read and write one default through Machine; writes need CSRF and 
   assert.equal(machine.calls.length, 2);
   const u = await call(port, '/api/hq/settings/defaults', { method: 'POST', headers: { Cookie: cookie, 'X-CSRF-Token': csrf, Origin: origin }, body: { ...body, type: 'string', value: 'unreadable' } });
   assert.deepEqual([u.status, u.json.error], [502, 'unconfirmed']);
+  // A lost answer may hide a finished write; a request never sent cannot.
+  for (const [value, status, error] of [['lost', 502, 'unconfirmed'], ['unreachable', 500, 'internal']]) {
+    const r = await call(port, '/api/hq/settings/defaults', { method: 'POST', headers: { Cookie: cookie, 'X-CSRF-Token': csrf, Origin: origin }, body: { ...body, type: 'string', value } });
+    assert.deepEqual([r.status, r.json.error], [status, error]);
+  }
+});
+
+test('the Dock and Finder can be restarted, and nothing else', async (t) => {
+  const { port, cookie, csrf, machine } = await signedIn(t);
+  const headers = { Cookie: cookie, 'X-CSRF-Token': csrf, Origin: `http://127.0.0.1:${port}` };
+  const post = (body, h = headers) => call(port, '/api/hq/settings/relaunch', { method: 'POST', headers: h, body });
+  assert.equal((await post({ app: 'Dock' }, { Cookie: cookie })).status, 403);
+  for (const app of ['loginwindow', 'dock', '', undefined]) assert.equal((await post({ app })).status, 400);
+  assert.deepEqual(machine.calls, []);
+  const r = await post({ app: 'Finder' });
+  assert.deepEqual([r.status, r.json.state], [200, 'relaunched']);
+  assert.deepEqual(machine.calls, [['relaunch', 'Finder']]);
 });
 
 test('the bundle is served with the app shell for client routes and nothing outside it', async (t) => {

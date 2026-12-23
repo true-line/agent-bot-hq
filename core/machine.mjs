@@ -92,24 +92,29 @@ export function verifyReply(line, requestNonce, daemonKey, verb, { now = Date.no
   return r;
 }
 
+// An error thrown once the request may have reached Machine carries
+// sent: true, so a caller can tell a change that never started from one
+// that may have happened.
 function exchange(socketPath, line, timeoutMs) {
   return new Promise((resolve, reject) => {
     const sock = connect(socketPath);
     const chunks = [];
     let size = 0;
-    const timer = setTimeout(() => { sock.destroy(); reject(new Error(`Machine did not answer within ${timeoutMs} ms`)); }, timeoutMs);
+    let sent = false;
+    const fail = (e) => reject(Object.assign(e, { sent }));
+    const timer = setTimeout(() => { sock.destroy(); fail(new Error(`Machine did not answer within ${timeoutMs} ms`)); }, timeoutMs);
     const done = (fn, v) => { clearTimeout(timer); sock.destroy(); fn(v); };
-    sock.on('connect', () => sock.write(line));
+    sock.on('connect', () => { sent = true; sock.write(line); });
     sock.on('data', (d) => {
       chunks.push(d);
       size += d.length;
       const all = Buffer.concat(chunks);
       const nl = all.indexOf(10);
       if (nl >= 0) done(resolve, all.subarray(0, nl).toString('utf8'));
-      else if (size > MAX_LINE) done(reject, new Error('Machine reply is too large'));
+      else if (size > MAX_LINE) done(fail, new Error('Machine reply is too large'));
     });
-    sock.on('error', (e) => done(reject, new Error(`Machine is not reachable at ${socketPath}: ${e.code ?? e.message}`)));
-    sock.on('end', () => done(reject, new Error('Machine closed the channel without a reply')));
+    sock.on('error', (e) => done(fail, new Error(`Machine is not reachable at ${socketPath}: ${e.code ?? e.message}`)));
+    sock.on('end', () => done(fail, new Error('Machine closed the channel without a reply')));
   });
 }
 
@@ -138,7 +143,11 @@ export function createMachineClient({ home, key, dir = channelDir(), timeoutMs =
     const { key: daemonKey } = daemonPin(home, dir);
     const req = signRequest(fields, key);
     const line = await exchange(socketPath, `${JSON.stringify(req)}\n`, timeout);
-    return verifyReply(line, req.nonce, daemonKey, fields.verb);
+    try {
+      return verifyReply(line, req.nonce, daemonKey, fields.verb);
+    } catch (e) {
+      throw e instanceof MachineRefused ? e : Object.assign(e, { sent: true });
+    }
   }
   return {
     socketPath,
@@ -168,6 +177,11 @@ export function createMachineClient({ home, key, dir = channelDir(), timeoutMs =
       if (write) fields.target = `${write.type}:${write.value}`;
       const r = await call(fields);
       return { state: r.state, ...(r.body ?? {}) };
+    },
+    // Restarts the Dock or Finder of the account Machine runs as, so a
+    // changed default shows. Returns relaunched, or not-running.
+    async relaunch(app) {
+      return { state: (await call({ verb: 'relaunch', name: app })).state };
     },
     // Installed Homebrew packages: { homebrew, packages }. refresh updates
     // Homebrew's index first, so new versions show.

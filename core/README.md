@@ -92,6 +92,7 @@ The UI is the Harbor web app built with the `hq` feature tag; point `AGENT_BOT_H
 | `POST /api/hq/jobs` | Start one: `{action, name}`, action `install`, `upgrade` or `refresh` |
 | `GET /api/hq/settings/defaults?domain=&key=` | Read one macOS user default through Machine |
 | `POST /api/hq/settings/defaults` | Write one: `{domain, key, type, value}`, type `bool`, `int`, `float` or `string` |
+| `POST /api/hq/settings/relaunch` | Restart the Dock or Finder so a change shows: `{app}` |
 
 Only Host `127.0.0.1` or `localhost` on that port is answered. The API needs the session cookie from the sign-in link, and writes also need the CSRF token and a same-origin `Origin`. Requests a browser marks as coming from another origin are refused. The same settings are on the command line: `agent-bot-hq defaults read DOMAIN KEY` and `agent-bot-hq defaults write DOMAIN KEY TYPE VALUE`. Machine writes them for the account it runs as.
 

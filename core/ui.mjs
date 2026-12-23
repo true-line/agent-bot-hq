@@ -184,6 +184,11 @@ export async function startUi({ home, env = process.env, port = 8093, machine, c
         }
         return send(res, 202, { job: jobs.start(b.action, b.action === 'refresh' ? '' : b.name) });
       }
+      if (url.pathname === '/api/hq/settings/relaunch' && req.method === 'POST') {
+        const b = await readJson(req);
+        if (b?.app !== 'Dock' && b?.app !== 'Finder') return send(res, 400, { error: 'invalid', detail: 'app is Dock or Finder' });
+        return send(res, 200, await getMachine().relaunch(b.app));
+      }
       if (url.pathname === '/api/hq/settings/defaults') {
         const m = getMachine();
         if (req.method === 'GET') {
@@ -195,7 +200,14 @@ export async function startUi({ home, env = process.env, port = 8093, machine, c
           if (typeof b?.domain !== 'string' || typeof b?.key !== 'string' || !SETTING_TYPES.has(b?.type) || typeof b?.value !== 'string') {
             return send(res, 400, { error: 'invalid', detail: 'domain, key, type (bool, int, float or string) and value are strings' });
           }
-          const got = await m.defaults(b.domain, b.key, { type: b.type, value: b.value });
+          let got;
+          try {
+            got = await m.defaults(b.domain, b.key, { type: b.type, value: b.value });
+          } catch (e) {
+            // Machine may have written it before its answer was lost.
+            if (e.sent) return send(res, 502, { error: 'unconfirmed', detail: e.message });
+            throw e;
+          }
           // The write ran but Machine could not read it back: never a confirmed save.
           if (got.state === 'unconfirmed') return send(res, 502, { error: 'unconfirmed', detail: 'Machine wrote the setting but could not read it back' });
           return send(res, 200, got);
