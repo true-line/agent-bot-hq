@@ -40,8 +40,6 @@ signed keyd; not part of the pilot).`;
 
 export const CHECK_IN_MS = 5 * 60_000;
 
-const uiPort = (env) => Number(env.AGENT_BOT_HQ_UI_PORT ?? 8093);
-
 export function pairCommand(pub) {
   return `managed-machine daemon pair --client agent-daemon --enroll ${pub.toString('hex')} --fingerprint ${fingerprint(pub)}`;
 }
@@ -97,7 +95,7 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
 
   if (cmd === 'ui' && (!sub || sub === '--port' || sub === '--no-open')) {
     const i = argv.indexOf('--port');
-    const port = i >= 0 ? Number(argv[i + 1]) : uiPort(env);
+    const port = i >= 0 ? Number(argv[i + 1]) : service.uiPort(env);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('--port takes a port number');
     const { openLink, requestLink } = await import('./signin.mjs');
     const show = async (link) => {
@@ -192,7 +190,7 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
     if (env.AGENT_BOT_HQ_UI !== 'off') {
       const { startUi } = await import('./ui.mjs');
       try {
-        ui = await startUi({ home, env, port: uiPort(env) });
+        ui = await startUi({ home, env, port: service.uiPort(env) });
         console.error(`agent-bot-hq: local UI on ${ui.url}`);
       } catch (e) { console.error(`agent-bot-hq: local UI did not start: ${e.message}`); }
     }

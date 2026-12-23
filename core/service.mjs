@@ -136,6 +136,12 @@ export function uiSettings(env, saved = {}) {
   return out;
 }
 
+// The port the local UI is on: the one set in this shell, else the one the
+// installed service saved, else the default.
+export function uiPort(env, saved = savedEnv) {
+  return Number(env.AGENT_BOT_HQ_UI_PORT ?? saved().AGENT_BOT_HQ_UI_PORT ?? 8093);
+}
+
 function savedEnv() {
   if (!existsSync(PLIST)) return {};
   try {
