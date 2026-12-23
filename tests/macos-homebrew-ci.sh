@@ -86,6 +86,9 @@ AGENT_BOT_HQ_UI_PORT=8100 "$HQ" setup --json | jq -e '.machine == "reported"'
 [[ "$(saved_port)" == 8100 ]] || fail 'the web UI port was not saved'
 "$HQ" setup --json | jq -e '.machine == "reported"'
 [[ "$(saved_port)" == 8100 ]] || fail 'setup forgot the web UI port'
+for _ in $(seq 30); do curl -s -o /dev/null http://127.0.0.1:8100/ && break; sleep 1; done
+curl -s -o /dev/null http://127.0.0.1:8100/ || fail 'the web UI is not on the saved port'
+"$HQ" ui --json | jq -e '.url == "http://127.0.0.1:8100/"'
 
 step 'Removing HQ alone leaves nothing of HQ, and Machine running'
 if echo no | "$HQ" uninstall; then fail 'removed HQ without agreement'; fi

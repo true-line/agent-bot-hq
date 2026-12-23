@@ -75,7 +75,7 @@ sudo agent-bot-hq service install
 
 ## Local UI
 
-The HQ service (`run`) serves HQ's local UI on `127.0.0.1:8093` (`AGENT_BOT_HQ_UI_PORT` to change, `AGENT_BOT_HQ_UI=off` to turn it off). `agent-bot-hq ui`, run from your own account, gets a one-time sign-in link from the service and opens it (`--no-open` only prints it). With no service running, the command serves the UI itself.
+The HQ service (`run`) serves HQ's local UI on `127.0.0.1:8093` (`AGENT_BOT_HQ_UI_PORT` to change, `AGENT_BOT_HQ_UI=off` to turn it off). `agent-bot-hq ui`, run from your own account, gets a one-time sign-in link from the service and opens it (`--no-open` only prints it). It looks on the port the installed service saved, unless `--port` or `AGENT_BOT_HQ_UI_PORT` names another. With no service running, the command serves the UI itself.
 
 Every account on the Mac can reach that port, so the service gives a link only to an account that proves who it is, by creating a file the service names in `/private/tmp`. The file also holds the port the command asked, so another server can't pass on HQ's challenge as its own. The account Machine runs as (the Homebrew owner), root and HQ's own account are allowed. Links expire after 10 minutes and sessions after 12 hours.
 

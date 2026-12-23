@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { homebrewPackage, plist, uiSettings, untilPackageRemoved } from '../core/service.mjs';
+import { homebrewPackage, plist, uiPort, uiSettings, untilPackageRemoved } from '../core/service.mjs';
 import { clearHomebrewTraces, field, reason, setup, uninstall } from '../core/setup.mjs';
 
 const MACHINE = '/opt/homebrew/bin/managed-machine';
@@ -71,6 +71,13 @@ test('the service keeps saved web UI settings until new ones are given', () => {
   assert.deepEqual(uiSettings({ AGENT_BOT_HQ_UI: 'on' }, saved), { AGENT_BOT_HQ_UI: 'on', AGENT_BOT_HQ_UI_PORT: '8100' });
   assert.deepEqual(uiSettings({}), {});
   for (const bad of ['', '80', '70000', '8100x']) assert.throws(() => uiSettings({ AGENT_BOT_HQ_UI_PORT: bad }), /must be a port/);
+});
+
+test('the ui command looks on the port the installed service saved', () => {
+  const saved = () => ({ AGENT_BOT_HQ_UI_PORT: '8100' });
+  assert.equal(uiPort({}, saved), 8100);
+  assert.equal(uiPort({ AGENT_BOT_HQ_UI_PORT: '8200' }, saved), 8200);
+  assert.equal(uiPort({}, () => ({})), 8093);
 });
 
 test('setup names the missing Machine package', async () => {
