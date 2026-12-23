@@ -33,7 +33,11 @@ function fakeMachine() {
       if (plan === 'plan-lost') throw new Error('Machine closed the channel without a reply');
       return 'applied';
     },
-    async relaunch(app) { calls.push(['relaunch', app]); return { state: 'relaunched' }; },
+    async relaunch(app) {
+      calls.push(['relaunch', app]);
+      if (app === 'Dock') throw Object.assign(new Error('Machine closed the channel without a reply'), { sent: true });
+      return { state: 'relaunched' };
+    },
     async defaults(domain, key, write) {
       calls.push([domain, key, write]);
       if (write?.value === 'lost') throw Object.assign(new Error('Machine closed the channel without a reply'), { sent: true });
@@ -130,6 +134,8 @@ test('the Dock and Finder can be restarted, and nothing else', async (t) => {
   const r = await post({ app: 'Finder' });
   assert.deepEqual([r.status, r.json.state], [200, 'relaunched']);
   assert.deepEqual(machine.calls, [['relaunch', 'Finder']]);
+  const lost = await post({ app: 'Dock' });
+  assert.deepEqual([lost.status, lost.json.error], [502, 'unconfirmed']);
 });
 
 test('the bundle is served with the app shell for client routes and nothing outside it', async (t) => {

@@ -200,14 +200,7 @@ export async function startUi({ home, env = process.env, port = 8093, machine, c
           if (typeof b?.domain !== 'string' || typeof b?.key !== 'string' || !SETTING_TYPES.has(b?.type) || typeof b?.value !== 'string') {
             return send(res, 400, { error: 'invalid', detail: 'domain, key, type (bool, int, float or string) and value are strings' });
           }
-          let got;
-          try {
-            got = await m.defaults(b.domain, b.key, { type: b.type, value: b.value });
-          } catch (e) {
-            // Machine may have written it before its answer was lost.
-            if (e.sent) return send(res, 502, { error: 'unconfirmed', detail: e.message });
-            throw e;
-          }
+          const got = await m.defaults(b.domain, b.key, { type: b.type, value: b.value });
           // The write ran but Machine could not read it back: never a confirmed save.
           if (got.state === 'unconfirmed') return send(res, 502, { error: 'unconfirmed', detail: 'Machine wrote the setting but could not read it back' });
           return send(res, 200, got);
@@ -216,6 +209,8 @@ export async function startUi({ home, env = process.env, port = 8093, machine, c
       return send(res, 404, { error: 'not_found' });
     } catch (e) {
       if (e instanceof MachineRefused) return send(res, 502, { error: 'machine_refused', diagnostic: e.diagnostic, detail: e.reason });
+      // Machine may have made the change before its answer was lost.
+      if (e.sent && req.method === 'POST') return send(res, 502, { error: 'unconfirmed', detail: e.message });
       return send(res, e.status ?? 500, { error: e.status ? 'invalid' : 'internal', detail: e.message });
     }
   });
