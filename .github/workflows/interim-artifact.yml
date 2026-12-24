@@ -5,6 +5,10 @@ on:
     branches: [main]
 permissions:
   contents: read
+# A new commit on a pull request replaces its older run. Other runs are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   build:
     runs-on: ubuntu-24.04

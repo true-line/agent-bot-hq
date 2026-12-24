@@ -3,8 +3,13 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
+# A new commit on a pull request replaces its older run. Other runs are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -87,7 +92,8 @@ jobs:
 
   macos-signer:
     name: macOS arm64 signer protocol
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    # Not repeated on main after a merge. Start the workflow by hand to run it there.
+    if: github.event_name != 'push'
     runs-on: macos-15
     timeout-minutes: 10
     steps:

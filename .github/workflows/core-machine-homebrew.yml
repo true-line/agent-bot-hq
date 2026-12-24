@@ -1,10 +1,15 @@
 name: HQ core with Machine
+# Pull requests test the merge result, so main does not repeat these Mac jobs.
+# Start this by hand to check a commit on main, such as before a release.
 on:
   pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
+# A new commit on a pull request replaces its older run. Other runs are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   homebrew:
     name: HQ asks Machine for a Homebrew install (macOS)
