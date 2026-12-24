@@ -244,7 +244,7 @@ if [[ "$MACHINE_SRC" != published ]]; then
   "$MM" daemon block "$cask"
   "$MM" daemon block figlet
   refused "$cask" "An admin of this Mac blocked $cask"
-  refused "homebrew/core/figlet" 'An admin of this Mac blocked'
+  refused figlet 'An admin of this Mac blocked figlet'
   [[ ! -e "/Applications/$app" && ! -e "$P/Cellar/figlet" ]] || fail 'something was installed'
   "$MM" daemon unblock figlet
   as_hq brew install figlet
@@ -261,7 +261,7 @@ if [[ "$MACHINE_SRC" != published ]]; then
   [[ ! -e "$P/Cellar/$formula" ]] || fail 'something was installed'
   "$MM" daemon unblock "$dep"
   "$MM" daemon unblock "$cask"
-  "$MM" daemon blocked | tee /dev/stderr | grep -F 'No package is blocked'
+  "$MM" daemon blocked --json | tee /dev/stderr | jq -e '(.blocked // "") == ""'
 
   step 'A profile turns off the updater of an app that HQ keeps up to date'
   id=''
