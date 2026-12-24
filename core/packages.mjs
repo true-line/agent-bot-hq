@@ -25,7 +25,7 @@ function itemFor(action, name, kind) {
 // changes nothing, so a name to install that is no formula is then tried as an
 // app. onKind is told when that happens. onApply runs just before each request
 // that can change the Mac is sent.
-export async function brewApply({ machine, catalogKey, formula, kind = 'formula', action = 'install', onKind = () => {}, onApply = () => {} }) {
+export async function brewApply({ machine, catalogKey, formula, kind = 'formula', action = 'install', unlessOpen = false, onKind = () => {}, onApply = () => {} }) {
   const apply = async (item) => {
     await machine.deliverCatalog(catalogDelivery([item], catalogKey));
     const plan = await machine.plan(item.name, 'global', item.options[0]);
@@ -34,7 +34,7 @@ export async function brewApply({ machine, catalogKey, formula, kind = 'formula'
     return { ...(item.cask ? { cask: item.cask } : { formula: item.formula }), plan, state };
   };
   try {
-    return await apply(itemFor(action, formula, kind));
+    return await apply(unlessOpen ? caskItem(formula, 'upgrade_closed') : itemFor(action, formula, kind));
   } catch (e) {
     const missing = refusedFor(e, /No available formula/) && e.reason.includes(`"${formula}"`);
     if (action !== 'install' || kind !== 'formula' || !missing || !validCask(formula)) throw e;
@@ -71,7 +71,8 @@ export function shortReason(reason) {
 //
 // A job ends done, failed (Machine said so, or it never reached the change)
 // or unknown: the change was sent and no answer came back, so it may have
-// happened. unknown is never reported as success or as a plain failure.
+// happened. unknown is never reported as success or as a plain failure. An
+// automatic upgrade (auto) of an open app ends waiting: nothing was changed.
 export function createJobs({ getMachine, getCatalogKey, now = Date.now }) {
   const jobs = [];
   let tail = Promise.resolve();
@@ -86,11 +87,12 @@ export function createJobs({ getMachine, getCatalogKey, now = Date.now }) {
         sent = true;
         await machine.packages({ refresh: true });
       } else {
-        await brewApply({ machine, catalogKey: getCatalogKey(), formula: job.name, kind: job.kind, action: job.action, onKind: (kind) => { job.kind = kind; sent = false; }, onApply: () => { sent = true; } });
+        await brewApply({ machine, catalogKey: getCatalogKey(), formula: job.name, kind: job.kind, action: job.action, unlessOpen: job.auto, onKind: (kind) => { job.kind = kind; sent = false; }, onApply: () => { sent = true; } });
       }
       job.state = 'done';
     } catch (e) {
-      job.state = sent && !(e instanceof MachineRefused || e.noChange) ? 'unknown' : 'failed';
+      if (job.auto && refusedFor(e, /the app is open/)) job.state = 'waiting';
+      else job.state = sent && !(e instanceof MachineRefused || e.noChange) ? 'unknown' : 'failed';
       job.detail = e instanceof MachineRefused ? shortReason(e.reason) : e.message;
       if (e instanceof MachineRefused) job.diagnostic = e.diagnostic;
     }
@@ -100,12 +102,17 @@ export function createJobs({ getMachine, getCatalogKey, now = Date.now }) {
   return {
     list: () => jobs.map((j) => ({ ...j })),
     busy: () => jobs.some(open),
-    start(action, name = '', kind = 'formula') {
+    // unlessOpen marks an upgrade of an app that nobody asked for just now.
+    start(action, name = '', kind = 'formula', { unlessOpen = false } = {}) {
       if (action !== 'refresh') itemFor(action, name, kind); // refuse a bad name before queueing
-      const same = jobs.find((j) => open(j) && j.action === action && j.name === name && (j.kind === kind || action === 'install'));
+      // A person's own request never becomes an automatic one, which may wait.
+      const same = jobs.find((j) => open(j) && (unlessOpen || !j.auto) && j.action === action && j.name === name && (j.kind === kind || action === 'install'));
       if (same) return { ...same };
       if (jobs.filter(open).length >= MAX_QUEUED) throw Object.assign(new Error('too many package jobs are waiting'), { status: 429 });
-      const job = { id: randomBytes(9).toString('base64url'), action, name, kind, state: 'queued', created: new Date(now()).toISOString() };
+      const job = { id: randomBytes(9).toString('base64url'), action, name, kind, state: 'queued', created: new Date(now()).toISOString(), ...(unlessOpen && { auto: true }) };
+      // One line per waiting app, however often it is tried.
+      const before = jobs.findIndex((j) => j.state === 'waiting' && j.name === name && j.kind === kind);
+      if (before >= 0) jobs.splice(before, 1);
       jobs.unshift(job);
       while (jobs.length > KEEP && !open(jobs.at(-1))) jobs.pop();
       tail = tail.then(() => work(job));

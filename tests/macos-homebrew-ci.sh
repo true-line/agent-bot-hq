@@ -137,6 +137,41 @@ if [[ "$MACHINE_SRC" != published ]]; then
   installed | jq -e --arg v "$new" '.version == $v and (.outdated | not)'
   [[ "$(stat -f '%i' "/Applications/$app/Contents/Info.plist")" != "$before" ]] || fail 'the app was not replaced'
 
+  step 'Automatic updates wait for an open app, then update it'
+  make_old
+  xattr -dr com.apple.quarantine "/Applications/$app" # no question at the first launch
+  person="$(stat -f %Su /dev/console)" uid="$(stat -f %u /dev/console)"
+  app_pids() { pgrep -f "^/Applications/$app/Contents/MacOS/"; }
+  (cd / && sudo launchctl asuser "$uid" sudo -H -u "$person" open -g "/Applications/$app")
+  for _ in $(seq 30); do app_pids >/dev/null && break; sleep 1; done
+  app_pids || fail 'the app did not open'
+  UI="$("$HQ" ui --json | jq -r '.url | rtrimstr("/")')"
+  curl -fsS -o /dev/null -c "$WORK/cookies" "$("$HQ" ui --json | jq -r .sign_in_url)"
+  csrf="$(curl -fsS -b "$WORK/cookies" "$UI/api/web/session" | jq -r .csrf)"
+  auto() { curl -fsS -b "$WORK/cookies" -H "Origin: $UI" -H "X-CSRF-Token: $csrf" -d "{\"enabled\":$1}" "$UI/api/hq/auto-update"; }
+  # The state of the last job for the app, once HQ has no open job.
+  job_state() {
+    curl -fsS -b "$WORK/cookies" "$UI/api/hq/jobs" | jq -r --arg n "$cask" \
+      'if any(.jobs[]; .state == "queued" or .state == "running") then "busy" else first(.jobs[] | select(.name == $n) | .state) // "none" end'
+  }
+  jobs_are() {
+    for _ in $(seq 120); do [[ "$(job_state)" == "$1" ]] && return; sleep 5; done
+    curl -fsS -b "$WORK/cookies" "$UI/api/hq/jobs" | jq -c '.jobs[]'
+    fail "the app's automatic update is not $1"
+  }
+  auto true | jq -e .enabled
+  jobs_are waiting
+  installed | jq -e '.version == "0.0.1"'
+  app_pids || fail 'the open app was closed'
+  app_pids | xargs sudo kill
+  for _ in $(seq 30); do app_pids >/dev/null || break; sleep 1; done
+  auto false | jq -e '.enabled | not'
+  sleep 5 # the round that was running ends
+  auto true | jq -e .enabled # starts a new round now, not in 15 minutes
+  jobs_are 'done'
+  installed | jq -e '.outdated | not'
+  auto false
+
   step 'HQ leaves an app alone when another account owns it'
   make_old
   sudo chown -R root "/Applications/$app"
