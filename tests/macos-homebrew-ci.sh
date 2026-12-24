@@ -114,6 +114,10 @@ if [[ "$MACHINE_SRC" != published ]]; then
     app=''
   done
   [[ -n "$app" ]] || fail 'no app in the list fits this check'
+  # What this Mac says about its notarization, in case Machine refuses it.
+  spctl --status || true
+  spctl -a -t exec -vv "/Applications/$app" || true
+  codesign -v --check-notarization -R=notarized "/Applications/$app" || true
   # Makes the installed $cask look old, links included.
   make_old() {
     new="$(brew list --cask --versions "$cask" | awk '{print $2}')"
