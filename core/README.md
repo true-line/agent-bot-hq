@@ -26,7 +26,7 @@ Run these in the account that owns Homebrew. To try a local change instead, `scr
 | Command | What goes |
 |---|---|
 | `managed-machine uninstall --all` | Machine and HQ, with everything below, and Machine's secrets, keys and state |
-| `agent-bot-hq uninstall` | HQ only: its service, account, keys, Harbor connection, pairing and package |
+| `agent-bot-hq uninstall` | HQ only: its service, login helper, account, keys, Harbor connection, pairing and package |
 | `brew uninstall agent-bot-hq` | The package only. The service notices within about a minute and stops, but its files and account stay |
 
 The first two list what will be destroyed and wait for you to type `remove`; `--yes` skips the question. Packages Machine installed for you stay. After a plain `brew uninstall`, install the package again and run the full command to clear the rest. macOS may refuse to delete the account unless the terminal has Full Disk Access.
@@ -76,7 +76,7 @@ sudo managed-machine members apply <plan-id> --admin
 sudo agent-bot-hq service install
 ```
 
-`service install` copies HQ's code to `/Library/Application Support/agent-bot-hq` (owned by root, so the service account can't change it), makes HQ's channel key in the account's home, starts the job `ai.true-line.agent-bot-hq-core`, and prints the `managed-machine daemon pair` command for the admin to run. `service status` shows the job, and `sudo agent-bot-hq service uninstall` removes the job and code but keeps the account and keys; `service purge` removes those too. To run an HQ command as the service account, use `sudo -u _agent-bot-hq -H agent-bot-hq <command>`.
+`service install` copies HQ's code to `/Library/Application Support/agent-bot-hq` (owned by root, so the service account can't change it), makes HQ's channel key in the account's home, starts the job `ai.true-line.agent-bot-hq-core`, adds the login helper to every desktop login, and prints the `managed-machine daemon pair` command for the admin to run. `service status` shows the job, and `sudo agent-bot-hq service uninstall` removes the job and code but keeps the account and keys; `service purge` removes those too. To run an HQ command as the service account, use `sudo -u _agent-bot-hq -H agent-bot-hq <command>`.
 
 ## Local UI
 
@@ -95,11 +95,17 @@ The UI is the Harbor web app built with the `hq` feature tag; point `AGENT_BOT_H
 | `GET /api/hq/packages` | Installed formulae and casks, with newer versions Homebrew knows of |
 | `GET /api/hq/jobs` | Recent package jobs: `queued`, `running`, `done`, `failed` or `unknown` |
 | `POST /api/hq/jobs` | Start one: `{action, name}`, action `install`, `upgrade` or `refresh`; add `kind: "cask"` to upgrade an app |
-| `GET /api/hq/settings/defaults?domain=&key=` | Read one macOS user default through Machine |
+| `GET /api/hq/settings/defaults?domain=&key=` | Read one macOS user default of the person at the desktop |
 | `POST /api/hq/settings/defaults` | Write one: `{domain, key, type, value}`, type `bool`, `int`, `float` or `string` |
 | `POST /api/hq/settings/relaunch` | Restart the Dock or Finder so a change shows: `{app}` |
 
-Only Host `127.0.0.1` or `localhost` on that port is answered. The API needs the session cookie from the sign-in link, and writes also need the CSRF token and a same-origin `Origin`. Requests a browser marks as coming from another origin are refused. The same settings are on the command line: `agent-bot-hq defaults read DOMAIN KEY` and `agent-bot-hq defaults write DOMAIN KEY TYPE VALUE`. Machine writes them for the account it runs as, which owns Homebrew. When another account is logged in to the desktop, the settings routes answer 409 `other_account` and change nothing.
+Only Host `127.0.0.1` or `localhost` on that port is answered. The API needs the session cookie from the sign-in link, and writes also need the CSRF token and a same-origin `Origin`. Requests a browser marks as coming from another origin are refused. The same settings are on the command line: `agent-bot-hq defaults read DOMAIN KEY` and `agent-bot-hq defaults write DOMAIN KEY TYPE VALUE`. Machine writes them for the account it runs as, which owns Homebrew.
+
+### The login helper
+
+The settings page is for the person at the desktop, who may not be the Homebrew owner. `agent-bot-hq session` runs in each desktop login, as that person, from `/Library/LaunchAgents/ai.true-line.agent-bot-hq-session.plist`. HQ asks it to read or write one default, or to restart the Dock or Finder, within the same limits as Machine. It runs nothing else, needs no root and keeps no files.
+
+HQ and the helper meet at a socket in `$AGENT_BOT_HQ_SESSION_DIR`, a folder only root and HQ's account can write to. The helper checks that before it takes orders, and HQ checks the helper's account with a proof file, as sign-in does. For every request HQ picks the helper of the account at the desktop. Without one, Machine changes the settings if it runs as that account. Otherwise the settings routes answer 409 `other_account` and change nothing.
 
 ## Modules
 
@@ -108,6 +114,7 @@ Only Host `127.0.0.1` or `localhost` on that port is answered. The API needs the
 | `keys.mjs` | HQ's Ed25519 keys as 32-byte seeds in HQ's home |
 | `ui.mjs` | The local UI server and its HQ API |
 | `signin.mjs` | Which account may open the local UI, and the `ui` command's side of it |
+| `session.mjs` | The login helper that changes settings as the person at the desktop, and HQ's side of it |
 | `packages.mjs` | Install, upgrade and refresh jobs through Machine |
 | `service.mjs` | The macOS LaunchDaemon install in the `_agent-bot-hq` account |
 | `setup.mjs` | `setup` and `uninstall`: Machine, the account, the service and pairing in one command |
