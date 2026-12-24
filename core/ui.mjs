@@ -8,7 +8,7 @@
 // 127.0.0.1 gets nothing), and every write also needs the CSRF token from
 // /api/web/session and a same-origin Origin.
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { hostname, platform } from 'node:os';
 import { extname, join, normalize, sep } from 'node:path';
@@ -42,6 +42,17 @@ const SETTING_TYPES = new Set(['bool', 'int', 'float', 'string']);
 // The UI bundle: $AGENT_BOT_HQ_UI_DIR, else ui/ next to core/.
 export function uiDir(env = process.env) {
   return env.AGENT_BOT_HQ_UI_DIR || fileURLToPath(new URL('../ui/', import.meta.url));
+}
+
+// Machine changes the settings of the account it runs as, the Homebrew owner.
+// True when someone else is logged in to the desktop: a change would then
+// silently miss the person using the page. False when Machine's account is
+// not known, as Machine's own error says more.
+export function otherDesktop(channel, { os = platform(), console = '/dev/console' } = {}) {
+  if (os !== 'darwin') return false;
+  let machine;
+  try { machine = lstatSync(join(channel, 'daemon.pub')).uid; } catch { return false; }
+  return statSync(console).uid !== machine;
 }
 
 // Constant-time string compare; byte lengths are checked first, so odd
@@ -103,7 +114,7 @@ function serveStatic(res, dir, path) {
   send(res, 200, readFileSync(target), { 'Content-Type': TYPES[extname(target)] ?? 'application/octet-stream' });
 }
 
-export async function startUi({ home, env = process.env, port = 8093, machine, catalogKey, dir = uiDir(env), uids = () => allowedUids(channelDir(env)), now = Date.now } = {}) {
+export async function startUi({ home, env = process.env, port = 8093, machine, catalogKey, dir = uiDir(env), uids = () => allowedUids(channelDir(env)), elsewhere = () => otherDesktop(channelDir(env)), now = Date.now } = {}) {
   const sessions = new Map(); // session id -> { csrf, until }
   const links = new Map(); // one-time sign-in token -> expiry
   const getMachine = () => machine ?? createMachineClient({ home, key: loadKey(home, 'channel'), dir: channelDir(env) });
@@ -185,6 +196,9 @@ export async function startUi({ home, env = process.env, port = 8093, machine, c
           return send(res, 400, { error: 'invalid', detail: 'action is install, upgrade or refresh, and name is a Homebrew formula, or an app (kind cask) to upgrade' });
         }
         return send(res, 202, { job: b.action === 'refresh' ? jobs.start('refresh') : jobs.start(b.action, b.name, kind) });
+      }
+      if (url.pathname.startsWith('/api/hq/settings/') && elsewhere()) {
+        return send(res, 409, { error: 'other_account', detail: "Machine runs as the account that owns Homebrew, which is not the one logged in to this Mac's desktop" });
       }
       if (url.pathname === '/api/hq/settings/relaunch' && req.method === 'POST') {
         const b = await readJson(req);
