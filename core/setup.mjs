@@ -73,8 +73,8 @@ export function field(output, name) {
   return got;
 }
 
-// Safe to run again: after an upgrade it refreshes the service's code, and
-// after a failure it carries on from the first step that is not done.
+// Safe to run again: after an upgrade it restarts Machine and refreshes the
+// service's code, and after a failure it carries on from the first step that is not done.
 export async function setup(deps = real) {
   deps.checkCaller();
   if (!deps.exists(MACHINE)) {
@@ -88,6 +88,10 @@ export async function setup(deps = real) {
     deps.exec(MACHINE, ['daemon', 'install', '--json']);
     deps.say('Your password lets Machine start at boot (root owns /Library/LaunchDaemons)');
     deps.exec(SUDO, [MACHINE, 'system-daemon', 'install', '--json']);
+  } else {
+    // "brew upgrade" leaves the old program running until something restarts it.
+    deps.say('Restarting Machine, so it runs the installed version (needs root)');
+    deps.exec(SUDO, ['/bin/launchctl', 'kickstart', '-k', 'system/dev.qwts.agent-machine']);
   }
   if (!deps.accountHome()) {
     deps.say(`Creating the ${service.ACCOUNT} account HQ runs in (needs root)`);

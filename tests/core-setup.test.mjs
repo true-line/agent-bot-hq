@@ -52,17 +52,18 @@ test('setup runs every step once on a clean Mac, and waits for Machine to answer
   assert.equal(m.ran.length, 10);
 });
 
-test('setup again only refreshes the service and the pairing', async () => {
+test('setup again only restarts Machine and refreshes the service and the pairing', async () => {
   const m = mac({ present: [MACHINE, DAEMON], account: true });
   await setup(m);
-  assert.equal(m.ran.length, 3);
-  assert.match(m.ran[0], /service install/);
+  assert.equal(m.ran.length, 4);
+  assert.equal(m.ran[0], '/usr/bin/sudo /bin/launchctl kickstart -k system/dev.qwts.agent-machine');
+  assert.match(m.ran[1], /service install/);
 });
 
 test('setup hands the web UI settings to the service through sudo', async () => {
   const m = mac({ present: [MACHINE, DAEMON], account: true, env: { AGENT_BOT_HQ_UI_PORT: '8100', OTHER: 'x' } });
   await setup(m);
-  assert.equal(m.ran[0], '/usr/bin/sudo /usr/bin/env AGENT_BOT_HQ_UI_PORT=8100 node hq service install --json');
+  assert.equal(m.ran[1], '/usr/bin/sudo /usr/bin/env AGENT_BOT_HQ_UI_PORT=8100 node hq service install --json');
 });
 
 test('the service keeps saved web UI settings until new ones are given', () => {

@@ -244,7 +244,10 @@ step 'Setup is safe to run again'
 saved_port() { plutil -extract EnvironmentVariables.AGENT_BOT_HQ_UI_PORT raw /Library/LaunchDaemons/ai.true-line.agent-bot-hq-core.plist; }
 AGENT_BOT_HQ_UI_PORT=8100 "$HQ" setup --json | jq -e '.machine == "reported"'
 [[ "$(saved_port)" == 8100 ]] || fail 'the web UI port was not saved'
+machine_pid() { sudo launchctl print system/dev.qwts.agent-machine | awk '$1 == "pid" { print $3; exit }'; }
+old="$(machine_pid)"
 "$HQ" setup --json | jq -e '.machine == "reported"'
+[[ -n "$old" && "$(machine_pid)" != "$old" ]] || fail 'setup did not restart Machine'
 [[ "$(saved_port)" == 8100 ]] || fail 'setup forgot the web UI port'
 for _ in $(seq 30); do curl -s -o /dev/null http://127.0.0.1:8100/ && break; sleep 1; done
 curl -s -o /dev/null http://127.0.0.1:8100/ || fail 'the web UI is not on the saved port'
