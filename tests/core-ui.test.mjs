@@ -1,7 +1,7 @@
 // HQ's local UI server: one-time sign-in, host and CSRF checks, and the
 // settings API over a fake Machine client.
 import assert from 'node:assert/strict';
-import { existsSync, linkSync, readdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chownSync, existsSync, linkSync, readdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ import { keyFromSeed } from '../core/keys.mjs';
 import { MachineRefused } from '../core/machine.mjs';
 import { brewApply } from '../core/packages.mjs';
 import { createSignIn, openLink, PROOF_DIR, proofText, requestLink } from '../core/signin.mjs';
-import { startUi } from '../core/ui.mjs';
+import { otherDesktop, startUi } from '../core/ui.mjs';
 
 const catalogKey = keyFromSeed(Buffer.alloc(32, 7));
 
@@ -138,6 +138,32 @@ test('the Dock and Finder can be restarted, and nothing else', async (t) => {
   assert.deepEqual([lost.status, lost.json.error], [502, 'unconfirmed']);
 });
 
+test('settings are refused when another account is on the desktop, and nothing else is', async (t) => {
+  const { port, machine, cookie, csrf } = await signedIn(t, { elsewhere: () => true });
+  const headers = { Cookie: cookie, 'X-CSRF-Token': csrf, Origin: `http://127.0.0.1:${port}` };
+  const answers = [
+    await call(port, '/api/hq/settings/defaults?domain=com.apple.dock&key=autohide', { headers }),
+    await call(port, '/api/hq/settings/defaults', { method: 'POST', headers, body: { domain: 'com.apple.dock', key: 'autohide', type: 'bool', value: 'true' } }),
+    await call(port, '/api/hq/settings/relaunch', { method: 'POST', headers, body: { app: 'Finder' } }),
+  ];
+  assert.deepEqual(answers.map((r) => [r.status, r.json.error]), Array(3).fill([409, 'other_account']));
+  assert.deepEqual(machine.calls, []);
+  assert.equal((await call(port, '/api/hq/packages', { headers })).status, 200);
+});
+
+test('the desktop account is compared with the one Machine runs as', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hq-desktop-'));
+  const mine = join(dir, 'console');
+  writeFileSync(mine, '');
+  assert.equal(otherDesktop(dir, { os: 'darwin', console: mine }), false); // no Machine
+  writeFileSync(join(dir, 'daemon.pub'), '');
+  assert.equal(otherDesktop(dir, { os: 'darwin', console: mine }), false);
+  const other = process.getuid() === 0 ? null : '/dev/null'; // root's
+  if (other) assert.equal(otherDesktop(dir, { os: 'darwin', console: other }), true);
+  else { chownSync(mine, 501, 0); assert.equal(otherDesktop(dir, { os: 'darwin', console: mine }), true); }
+  assert.equal(otherDesktop(dir, { os: 'linux', console: '/missing' }), false);
+});
+
 test('the bundle is served with the app shell for client routes and nothing outside it', async (t) => {
   const { port } = await signedIn(t);
   const js = await call(port, '/app.js');
@@ -195,6 +221,11 @@ test('packages are listed, and installs and upgrades run as jobs through Machine
   }
   assert.equal(machine.calls.length, 0);
 
+  for (const body of [{ action: 'install', name: 'jq', kind: 'cask' }, { action: 'upgrade', name: 'a/b/c', kind: 'cask' }, { action: 'upgrade', name: 'jq', kind: 'pkg' }]) {
+    assert.equal((await post(body)).status, 400);
+  }
+  assert.equal(machine.calls.length, 0);
+
   const started = await post({ action: 'upgrade', name: 'jq' });
   assert.deepEqual([started.status, started.json.job.action, started.json.job.name], [202, 'upgrade', 'jq']);
   await post({ action: 'install', name: 'refused' });
@@ -208,6 +239,21 @@ test('packages are listed, and installs and upgrades run as jobs through Machine
   assert.deepEqual(jobs.map((j) => [j.action, j.name, j.state]), [
     ['refresh', '', 'done'], ['install', 'lost', 'unknown'], ['install', 'refused', 'failed'], ['upgrade', 'jq', 'done']]);
   assert.match(jobs[2].detail, /no such formula/);
+});
+
+test('an app is upgraded by its cask name, apart from a formula of the same name', async (t) => {
+  const { ui, port, cookie, csrf, machine } = await signedIn(t);
+  const headers = { Cookie: cookie, 'X-CSRF-Token': csrf, Origin: `http://127.0.0.1:${port}` };
+  const post = (body) => call(port, '/api/hq/jobs', { method: 'POST', headers, body });
+  const app = await post({ action: 'upgrade', name: 'docker', kind: 'cask' });
+  const formula = await post({ action: 'upgrade', name: 'docker' });
+  assert.deepEqual([app.json.job.kind, formula.json.job.kind], ['cask', 'formula']);
+  assert.notEqual(app.json.job.id, formula.json.job.id);
+  await ui.jobs.settled();
+  assert.deepEqual(machine.calls.filter((c) => c[0] === 'catalog').map((c) => c[1]), [
+    [{ name: 'docker', options: ['upgrade'], targets: ['global'], provider: 'brew', cask: 'docker' }],
+    [{ name: 'docker', options: ['upgrade'], targets: ['global'], provider: 'brew', formula: 'docker' }]]);
+  assert.deepEqual(ui.jobs.list().map((j) => j.state), ['done', 'done']);
 });
 
 test('the same package is not queued twice', async (t) => {
