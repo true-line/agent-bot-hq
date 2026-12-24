@@ -11,6 +11,7 @@ import { MachineRefused } from '../core/machine.mjs';
 import { createAutoUpdate, setAutoUpdate } from '../core/autoupdate.mjs';
 import { brewApply, createJobs } from '../core/packages.mjs';
 import { allowAccount, disallowAccount, uiAccountUids } from '../core/accounts.mjs';
+import { updaterProfile } from '../core/updaters.mjs';
 import { createSignIn, openLink, PROOF_DIR, proofText, requestLink } from '../core/signin.mjs';
 import { otherDesktop, startUi } from '../core/ui.mjs';
 
@@ -350,6 +351,30 @@ test('the page shows whether automatic updates are on, and cannot change it', as
   assert.deepEqual(await get(), { enabled: true });
   assert.equal((await call(port, '/api/hq/auto-update', { method: 'POST', headers, body: { enabled: false } })).status, 404);
   assert.deepEqual(await get(), { enabled: true });
+});
+
+test('the page offers a profile for the Sparkle apps that Machine can upgrade', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hq-managed-'));
+  for (const id of ['com.example.off', 'com.example.half']) writeFileSync(join(dir, `${id}.plist`), '');
+  const exec = (_path, args) => {
+    if (args.at(-1).includes('half') && args[1] === 'SUAutomaticallyUpdate') throw new Error('no value at that key path');
+    return 'false\n';
+  };
+  const { port, cookie, machine } = await signedIn(t, { managed: { dir, exec } });
+  const headers = { Cookie: cookie };
+  assert.equal((await call(port, '/api/hq/app-updaters/profile', { headers })).status, 404);
+  const cask = (name, over) => ({ name, kind: 'cask', version: '1', ...over });
+  machine.packages = async () => ({ packages: [cask('off', { sparkle_id: 'com.example.off' }), cask('on', { sparkle_id: 'com.example.on' }),
+    cask('half', { sparkle_id: 'com.example.half' }), cask('other'), cask('odd', { sparkle_id: 'a<b' })] });
+  const { json } = await call(port, '/api/hq/app-updaters', { headers });
+  assert.deepEqual(json.apps.map((a) => [a.name, a.off]), [['off', true], ['on', false], ['half', false]]);
+  const file = await call(port, '/api/hq/app-updaters/profile', { headers });
+  assert.equal(file.headers['content-type'], 'application/x-apple-aspen-config');
+  assert.match(file.headers['content-disposition'], /^attachment; filename="[a-z-]+\.mobileconfig"$/);
+  assert.equal(file.text, updaterProfile(['com.example.on', 'com.example.half', 'com.example.off']));
+  assert.equal(file.text.match(/<key>SUEnableAutomaticChecks<\/key><false\/>/g).length, 3);
+  assert.doesNotMatch(file.text, /a<b/);
+  assert.equal((await call(port, '/api/hq/app-updaters/profile')).status, 401);
 });
 
 test('the same package is not queued twice', async (t) => {

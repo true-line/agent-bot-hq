@@ -235,6 +235,50 @@ if [[ "$MACHINE_SRC" != published ]]; then
   if said="$(as_hq brew install agent-bot-no-such-name 2>&1)"; then fail 'a missing name was installed'; fi
   grep -F 'no package or app named agent-bot-no-such-name' <<< "$said" || fail "unclear: $said"
 
+  step 'A profile turns off the updater of an app that HQ keeps up to date'
+  id=''
+  for cask in rectangle iina vlc; do
+    brew install --cask "$cask" || continue
+    id="$(installed | tee /dev/stderr | jq -r '.sparkle_id // empty')"
+    [[ -z "$id" ]] || break
+    brew uninstall --cask "$cask"
+  done
+  [[ -n "$id" ]] || fail 'no app in the list updates itself with Sparkle'
+  updater_off() { curl -fsS -b "$WORK/cookies" "$UI/api/hq/app-updaters" | jq --arg n "$cask" '.apps[] | select(.name == $n) | .off'; }
+  [[ "$(updater_off)" == false ]] || fail 'the updater is off before the profile'
+  curl -fsS -b "$WORK/cookies" -o "$WORK/updaters.mobileconfig" "$UI/api/hq/app-updaters/profile"
+  plutil -lint "$WORK/updaters.mobileconfig"
+  # Only a person can approve a profile, so this puts its settings where macOS
+  # puts those of an approved one.
+  managed="/Library/Managed Preferences/$id.plist"
+  python3 - "$WORK/updaters.mobileconfig" "$id" > "$WORK/managed.plist" <<'PY'
+import plistlib, sys
+profile = plistlib.load(open(sys.argv[1], 'rb'))
+settings = profile['PayloadContent'][0]['PayloadContent'][sys.argv[2]]['Forced'][0]['mcx_preference_settings']
+sys.stdout.buffer.write(plistlib.dumps(settings))
+PY
+  sudo install -d -m 755 "${managed%/*}"
+  sudo install -m 644 "$WORK/managed.plist" "$managed"
+  sudo killall cfprefsd || true
+  [[ "$(updater_off)" == true ]] || fail 'HQ does not see that the updater is off'
+  cat > "$WORK/forced.swift" <<'SWIFT'
+import Foundation
+let id = CommandLine.arguments[1] as CFString
+for key in ["SUEnableAutomaticChecks", "SUAutomaticallyUpdate"] {
+  let value = CFPreferencesCopyAppValue(key as CFString, id) as? Bool
+  print(key, value.map(String.init) ?? "unset", CFPreferencesAppValueIsForced(key as CFString, id) ? "forced" : "free")
+}
+SWIFT
+  swiftc -o "$WORK/forced" "$WORK/forced.swift"
+  # The person cannot turn the updater back on.
+  defaults write "$id" SUEnableAutomaticChecks -bool true
+  "$WORK/forced" "$id" | tee /dev/stderr | grep -c 'false forced' | grep -Fx 2 || fail 'macOS does not enforce the settings'
+  sudo rm "$managed"
+  defaults delete "$id" || true
+  sudo killall cfprefsd || true
+  [[ "$(updater_off)" == false ]] || fail 'the updater stays off without the profile'
+  brew uninstall --cask "$cask"
+
   step 'HQ updates a command-line tool that is a cask'
   cask=junie
   brew install --cask "$cask"
