@@ -179,7 +179,25 @@ if [[ "$MACHINE_SRC" != published ]]; then
   installed | tee /dev/stderr | jq -e '.why == "owner" and (.upgradable | not)'
   if as_hq brew upgrade --cask "$cask" --json; then fail 'an app of another account was updated'; fi
   [[ "$(stat -f '%i' "/Applications/$app/Contents/Info.plist")" == "$before" ]] || fail 'the refused app was changed'
-  sudo chown -R "$(id -un)" "/Applications/$app"
+
+  step 'The Homebrew owner takes over the apps that Homebrew manages, and no others'
+  source "$ROOT/scripts/own-brew-apps.sh"
+  sudo mkdir -p "/Applications/Not Homebrew.app/Contents"
+  sudo ln -s /etc/hosts "/Applications/$app/Contents/ci-link"
+  sudo ln "/Applications/$app/Contents/Info.plist" "$WORK/ci-hard-link"
+  list="$(own_brew_apps)"
+  echo "$list"
+  grep -Fx "root	/Applications/$app" <<< "$list" || fail 'the app is not listed'
+  if grep -F 'Not Homebrew' <<< "$list"; then fail 'an app that Homebrew does not manage is listed'; fi
+  own_brew_apps change | tee /dev/stderr | grep -F "skipped /Applications/$app"
+  sudo rm "$WORK/ci-hard-link"
+  zsh -fc 'source "$1"; own_brew_apps change' zsh "$ROOT/scripts/own-brew-apps.sh" | tee /dev/stderr | grep -Fx "changed /Applications/$app"
+  [[ "$(own_brew_apps)" != *"/Applications/$app"* ]] || fail 'the app still belongs to another account'
+  [[ "$(stat -f %Su "/Applications/$app/Contents/ci-link")" == "$(id -un)" ]] || fail 'the link kept its owner'
+  [[ "$(stat -Lf %Su /etc/hosts)" == root && "$(stat -f %Su '/Applications/Not Homebrew.app')" == root ]] || fail 'something else changed owner'
+  rm "/Applications/$app/Contents/ci-link"
+  sudo rmdir "/Applications/Not Homebrew.app/Contents" "/Applications/Not Homebrew.app"
+  installed | tee /dev/stderr | jq -e '.outdated and .upgradable'
   brew uninstall --cask "$cask"
 
   step 'HQ installs an app by its name'
