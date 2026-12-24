@@ -16,7 +16,7 @@ const USAGE = `usage: agent-bot-hq <command> [--json]
   uninstall [--yes]      (macOS) remove HQ completely: service, account, keys, pairing and package
   pair                   show HQ's channel key and the command that pairs it with Machine
   machine status         ask Machine for its status over the signed channel
-  brew install FORMULA   ask Machine to install one Homebrew formula
+  brew install NAME      ask Machine to install one Homebrew formula or app
   brew upgrade FORMULA   ask Machine to upgrade one installed formula
   brew upgrade --cask APP    ask Machine to upgrade one installed app
   brew list [--refresh]  list installed packages; --refresh looks for new versions first
@@ -71,7 +71,7 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
   if (cmd === 'brew' && (sub === 'install' || sub === 'upgrade') && arg && args.length === 3) {
     const machine = createMachineClient({ home, key: loadKey(home, 'channel'), dir: channelDir(env) });
     const done = await brewApply({ machine, catalogKey: loadKey(home, 'catalog'), formula: arg, action: sub });
-    print(`Machine ${sub === 'install' ? 'installed' : 'upgraded'} ${done.formula} (plan ${done.plan})`, done);
+    print(`Machine ${sub === 'install' ? 'installed' : 'upgraded'} ${done.formula ?? done.cask} (plan ${done.plan})`, done);
     return 0;
   }
 

@@ -26,7 +26,15 @@ function fakeMachine() {
       return { homebrew: '4.4.1', packages: [{ name: 'jq', kind: 'formula', version: '1.7', latest: '1.8', outdated: true, requested: true, upgradable: true }] };
     },
     async deliverCatalog(d) { calls.push(['catalog', JSON.parse(Buffer.from(d.envelope.catalog, 'base64')).items]); },
-    async plan(name, target, option) { calls.push(['plan', name, target, option]); return `plan-${name}`; },
+    async plan(name, target, option) {
+      calls.push(['plan', name, target, option]);
+      const [item] = calls.findLast((c) => c[0] === 'catalog')[1];
+      const refuse = (why) => { throw new MachineRefused('plan', 'MM_DAEMON_PLAN_FAILED', why); };
+      if (item.formula && ['discord', 'perplexity', 'nosuch'].includes(name)) refuse(`Error: No available formula with the name "${name}".`);
+      if (item.cask === 'perplexity') refuse('the cask failed the trust policy: refusing cask perplexity: Homebrew has no checksum for its download');
+      if (item.cask === 'nosuch') refuse("Error: Cask 'nosuch' is unavailable: No Cask with this name exists.");
+      return `plan-${name}`;
+    },
     async apply(plan) {
       calls.push(['apply', plan]);
       if (plan === 'plan-refused') throw new MachineRefused('apply', 'MM_DAEMON_PLAN_FAILED', 'saved plan was not applied: Error: no such formula');
@@ -218,7 +226,7 @@ test('packages are listed, and installs and upgrades run as jobs through Machine
   }
   assert.equal(machine.calls.length, 0);
 
-  for (const body of [{ action: 'install', name: 'jq', kind: 'cask' }, { action: 'upgrade', name: 'a/b/c', kind: 'cask' }, { action: 'upgrade', name: 'jq', kind: 'pkg' }]) {
+  for (const body of [{ action: 'upgrade', name: 'a/b/c', kind: 'cask' }, { action: 'upgrade', name: 'jq', kind: 'pkg' }]) {
     assert.equal((await post(body)).status, 400);
   }
   assert.equal(machine.calls.length, 0);
@@ -251,6 +259,23 @@ test('an app is upgraded by its cask name, apart from a formula of the same name
     [{ name: 'docker', options: ['upgrade'], targets: ['global'], provider: 'brew', cask: 'docker' }],
     [{ name: 'docker', options: ['upgrade'], targets: ['global'], provider: 'brew', formula: 'docker' }]]);
   assert.deepEqual(ui.jobs.list().map((j) => j.state), ['done', 'done']);
+});
+
+test('a name to install that is no formula is tried as an app', async (t) => {
+  const { ui, port, cookie, csrf, machine } = await signedIn(t);
+  const headers = { Cookie: cookie, 'X-CSRF-Token': csrf, Origin: `http://127.0.0.1:${port}` };
+  for (const name of ['discord', 'perplexity', 'nosuch']) {
+    assert.equal((await call(port, '/api/hq/jobs', { method: 'POST', headers, body: { action: 'install', name } })).status, 202);
+  }
+  await ui.jobs.settled();
+  const [nosuch, perplexity, discord] = ui.jobs.list();
+  assert.deepEqual([discord.state, discord.kind], ['done', 'cask']);
+  assert.deepEqual([perplexity.state, perplexity.kind], ['failed', 'cask']);
+  assert.match(perplexity.detail, /^perplexity is an app that HQ can't install: Homebrew has no checksum for its download\. .*brew install --cask perplexity$/);
+  assert.deepEqual([nosuch.state, nosuch.detail], ['failed', 'Homebrew has no package or app named nosuch']);
+  assert.deepEqual(machine.calls.filter((c) => c[0] === 'catalog')[1][1],
+    [{ name: 'discord', options: ['install'], targets: ['global'], provider: 'brew', cask: 'discord' }]);
+  assert.equal(machine.calls.filter((c) => c[0] === 'apply').length, 1);
 });
 
 test('the same package is not queued twice', async (t) => {

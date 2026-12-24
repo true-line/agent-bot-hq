@@ -201,9 +201,9 @@ export async function startUi({ home, env = process.env, port = 8093, machine, c
       if (url.pathname === '/api/hq/jobs' && req.method === 'POST') {
         const b = await readJson(req);
         const kind = b?.kind ?? 'formula';
-        const named = kind === 'cask' ? b?.action === 'upgrade' && validCask(b.name) : kind === 'formula' && validFormula(b?.name);
+        const named = kind === 'cask' ? validCask(b?.name) : kind === 'formula' && validFormula(b?.name);
         if (!['install', 'upgrade', 'refresh'].includes(b?.action) || (b.action !== 'refresh' && !named)) {
-          return send(res, 400, { error: 'invalid', detail: 'action is install, upgrade or refresh, and name is a Homebrew formula, or an app (kind cask) to upgrade' });
+          return send(res, 400, { error: 'invalid', detail: 'action is install, upgrade or refresh, and name is a Homebrew formula, or an app with kind cask' });
         }
         return send(res, 202, { job: b.action === 'refresh' ? jobs.start('refresh') : jobs.start(b.action, b.name, kind) });
       }

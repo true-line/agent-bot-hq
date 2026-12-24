@@ -2,7 +2,7 @@
 // the job list behind the local UI's packages page. HQ signs a one-item
 // catalog and asks Machine to plan and apply it; Machine runs Homebrew.
 import { randomBytes } from 'node:crypto';
-import { brewItem, caskItem, catalogDelivery } from './catalog.mjs';
+import { brewItem, caskItem, catalogDelivery, validCask } from './catalog.mjs';
 import { MachineRefused } from './machine.mjs';
 
 const MAX_QUEUED = 20;
@@ -16,27 +16,48 @@ function upgradeName(formula) {
 }
 
 function itemFor(action, name, kind) {
-  if (kind === 'cask') {
-    if (action !== 'upgrade') throw new Error('apps can be upgraded, not installed');
-    return caskItem(name);
-  }
+  if (kind === 'cask') return caskItem(name, action);
   return action === 'upgrade' ? brewItem(upgradeName(name), ['upgrade']) : brewItem(name);
 }
 
-// Ask Machine to install or upgrade one formula, or to upgrade one cask.
-// onApply runs just before the request that changes the Mac is sent.
-export async function brewApply({ machine, catalogKey, formula, kind = 'formula', action = 'install', onApply = () => {} }) {
-  const item = itemFor(action, formula, kind);
-  await machine.deliverCatalog(catalogDelivery([item], catalogKey));
-  const plan = await machine.plan(item.name, 'global', action === 'upgrade' ? 'upgrade' : undefined);
+// Ask Machine to install or upgrade one formula or cask. A name to install
+// that is no formula is tried as an app; planning changes nothing, so it can
+// be asked twice. onKind is told when that happens. onApply runs just before
+// the request that changes the Mac is sent.
+export async function brewApply({ machine, catalogKey, formula, kind = 'formula', action = 'install', onKind = () => {}, onApply = () => {} }) {
+  let item = itemFor(action, formula, kind);
+  const planned = async () => {
+    await machine.deliverCatalog(catalogDelivery([item], catalogKey));
+    return machine.plan(item.name, 'global', item.options[0]);
+  };
+  let plan;
+  try {
+    plan = await planned();
+  } catch (e) {
+    if (action !== 'install' || kind !== 'formula' || !validCask(formula) || !refusedFor(e, /No available formula/)) throw e;
+    item = caskItem(formula, action);
+    try {
+      plan = await planned();
+    } catch (e2) {
+      if (refusedFor(e2, /No Cask with this name|is unavailable/)) throw new Error(`Homebrew has no package or app named ${formula}`);
+      if (!refusedFor(e2, /refusing cask /)) throw e2;
+      onKind('cask');
+      throw new Error(`${formula} is an app that HQ can't install: ${shortReason(e2.reason)}. To install it yourself, run this in the account that owns Homebrew: brew install --cask ${formula}`);
+    }
+    onKind('cask');
+  }
   onApply();
   const state = await machine.apply(plan);
-  return { [kind]: item[kind], plan, state };
+  return { ...(item.cask ? { cask: item.cask } : { formula: item.formula }), plan, state };
 }
+
+const refusedFor = (e, pattern) => e instanceof MachineRefused && pattern.test(e.reason);
 
 // Homebrew's own words when Machine passed them on, without the layers around
 // them; the diagnostic is kept beside it.
 export function shortReason(reason) {
+  const cask = reason.match(/refusing cask \S+: (.*)$/s);
+  if (cask) return cask[1];
   const at = reason.lastIndexOf('Error: ');
   return at >= 0 ? reason.slice(at + 7) : reason.replace(/^saved plan was not applied: /, '');
 }
@@ -62,7 +83,7 @@ export function createJobs({ getMachine, getCatalogKey, now = Date.now }) {
         sent = true;
         await machine.packages({ refresh: true });
       } else {
-        await brewApply({ machine, catalogKey: getCatalogKey(), formula: job.name, kind: job.kind, action: job.action, onApply: () => { sent = true; } });
+        await brewApply({ machine, catalogKey: getCatalogKey(), formula: job.name, kind: job.kind, action: job.action, onKind: (kind) => { job.kind = kind; }, onApply: () => { sent = true; } });
       }
       job.state = 'done';
     } catch (e) {
@@ -78,7 +99,7 @@ export function createJobs({ getMachine, getCatalogKey, now = Date.now }) {
     busy: () => jobs.some(open),
     start(action, name = '', kind = 'formula') {
       if (action !== 'refresh') itemFor(action, name, kind); // refuse a bad name before queueing
-      const same = jobs.find((j) => open(j) && j.action === action && j.name === name && j.kind === kind);
+      const same = jobs.find((j) => open(j) && j.action === action && j.name === name && (j.kind === kind || action === 'install'));
       if (same) return { ...same };
       if (jobs.filter(open).length >= MAX_QUEUED) throw Object.assign(new Error('too many package jobs are waiting'), { status: 429 });
       const job = { id: randomBytes(9).toString('base64url'), action, name, kind, state: 'queued', created: new Date(now()).toISOString() };
