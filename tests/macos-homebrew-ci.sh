@@ -100,6 +100,37 @@ as_hq() { (cd / && sudo -u _agent-bot-hq -H "$HQ" "$@"); }
 as_hq brew install hello --json | jq -e '.state == "applied"'
 brew list --versions hello
 
+if [[ "$MACHINE_SRC" != published ]]; then
+  step 'HQ updates an outdated app through Machine, which runs as a LaunchDaemon'
+  app='' cask=''
+  # A small app that is only an app, so that Machine's policy takes it.
+  for cask in db-browser-for-sqlite the-unarchiver cyberduck vlc; do
+    app="$(brew info --json=v2 --cask "$cask" 2>/dev/null | jq -r '.casks[0] | select((.auto_updates | not) and (.deprecated or .disabled | not)
+      and (.sha256 | test("^[0-9a-f]{64}$")) and (.url | startswith("https:"))
+      and ([.artifacts[] | keys[]] - ["app", "target", "zap", "uninstall"] == [])
+      and ([.artifacts[].uninstall? // [] | .[] | keys[]] - ["quit", "signal", "on_upgrade"] == [])
+      and ([.artifacts[] | select(.app)] | length == 1)) | .artifacts[] | select(.app) | .app[0] | strings')" || app=''
+    [[ -n "$app" ]] && brew install --cask "$cask" && codesign -dv "/Applications/$app" 2>&1 | grep -E '^TeamIdentifier=[A-Z0-9]{10}$' && break
+    app=''
+  done
+  [[ -n "$app" ]] || fail 'no app in the list fits this check'
+  new="$(brew list --cask --versions "$cask" | awk '{print $2}')"
+  room="$P/Caskroom/$cask"
+  # Make the installed one look old, and mark it so a real replacement shows.
+  mv "$room/$new" "$room/0.0.1"
+  mv "$room/.metadata/$new" "$room/.metadata/0.0.1"
+  # What Machine reads about the installed version, in case it refuses.
+  find "$room/.metadata" -type f
+  jq -c '{uninstall_flight_blocks, uninstall_artifacts}' "$room/.metadata/INSTALL_RECEIPT.json"
+  before="$(stat -f '%i' "/Applications/$app/Contents/Info.plist")"
+  installed() { as_hq brew list --json | jq -c --arg n "$cask" '.packages[] | select(.name == $n and .kind == "cask")'; }
+  installed | tee /dev/stderr | jq -e '.version == "0.0.1" and .outdated and .upgradable'
+  as_hq brew upgrade --cask "$cask" --json | jq -e '.state == "applied"'
+  installed | jq -e --arg v "$new" '.version == $v and (.outdated | not)'
+  [[ "$(stat -f '%i' "/Applications/$app/Contents/Info.plist")" != "$before" ]] || fail 'the app was not replaced'
+  brew uninstall --cask "$cask"
+fi
+
 if [[ "$MACHINE_SRC" == published ]]; then
   step 'Machine stores secrets'
   for store in file keychain; do printf 'a secret' | "$MM" secret put "ci-$store" --store "$store"; done
@@ -128,6 +159,11 @@ if [[ "$(stat -f %u /dev/console)" != "$(id -u)" ]]; then
   step 'The link stays usable when this account cannot open a browser on the desktop'
   "$HQ" ui ${port[@]+"${port[@]}"} > "$WORK/ui" 2>&1 || { cat "$WORK/ui"; fail 'ui quit because no browser opened'; }
   grep -q 'http://127.0.0.1:8100/auth?token=' "$WORK/ui" && grep 'Could not open a browser' "$WORK/ui"
+  if [[ "$MACHINE_SRC" != published ]]; then
+    step 'Settings of another account than the one on the desktop are refused'
+    curl -fsS -o /dev/null -c "$WORK/cookies" "$(grep -oE 'http://127.0.0.1:8100/auth[?]token=[A-Za-z0-9_-]+' "$WORK/ui")"
+    curl -sS -b "$WORK/cookies" 'http://127.0.0.1:8100/api/hq/settings/defaults?domain=com.apple.dock&key=autohide' | jq -e '.error == "other_account"'
+  fi
 fi
 
 step 'Removing HQ alone leaves nothing of HQ, and Machine running'

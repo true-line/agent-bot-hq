@@ -18,6 +18,7 @@ const USAGE = `usage: agent-bot-hq <command> [--json]
   machine status         ask Machine for its status over the signed channel
   brew install FORMULA   ask Machine to install one Homebrew formula
   brew upgrade FORMULA   ask Machine to upgrade one installed formula
+  brew upgrade --cask APP    ask Machine to upgrade one installed app
   brew list [--refresh]  list installed packages; --refresh looks for new versions first
   defaults read DOMAIN KEY            read one macOS user default through Machine
   defaults write DOMAIN KEY TYPE VAL  write one (TYPE is bool, int, float or string)
@@ -71,6 +72,13 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
     const machine = createMachineClient({ home, key: loadKey(home, 'channel'), dir: channelDir(env) });
     const done = await brewApply({ machine, catalogKey: loadKey(home, 'catalog'), formula: arg, action: sub });
     print(`Machine ${sub === 'install' ? 'installed' : 'upgraded'} ${done.formula} (plan ${done.plan})`, done);
+    return 0;
+  }
+
+  if (cmd === 'brew' && sub === 'upgrade' && arg === '--cask' && args.length === 4) {
+    const machine = createMachineClient({ home, key: loadKey(home, 'channel'), dir: channelDir(env) });
+    const done = await brewApply({ machine, catalogKey: loadKey(home, 'catalog'), formula: args[3], kind: 'cask', action: sub });
+    print(`Machine upgraded ${done.cask} (plan ${done.plan})`, done);
     return 0;
   }
 

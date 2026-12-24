@@ -1,8 +1,8 @@
-// Homebrew packages through Machine: install or upgrade one formula, and
+// Homebrew packages through Machine: install or upgrade one, and
 // the job list behind the local UI's packages page. HQ signs a one-item
 // catalog and asks Machine to plan and apply it; Machine runs Homebrew.
 import { randomBytes } from 'node:crypto';
-import { brewItem, catalogDelivery } from './catalog.mjs';
+import { brewItem, caskItem, catalogDelivery } from './catalog.mjs';
 import { MachineRefused } from './machine.mjs';
 
 const MAX_QUEUED = 20;
@@ -15,15 +15,23 @@ function upgradeName(formula) {
   return name;
 }
 
-// Ask Machine to install or upgrade one formula. onApply runs just before
-// the request that changes the Mac is sent.
-export async function brewApply({ machine, catalogKey, formula, action = 'install', onApply = () => {} }) {
-  const item = action === 'upgrade' ? brewItem(upgradeName(formula), ['upgrade']) : brewItem(formula);
+function itemFor(action, name, kind) {
+  if (kind === 'cask') {
+    if (action !== 'upgrade') throw new Error('apps can be upgraded, not installed');
+    return caskItem(name);
+  }
+  return action === 'upgrade' ? brewItem(upgradeName(name), ['upgrade']) : brewItem(name);
+}
+
+// Ask Machine to install or upgrade one formula, or to upgrade one cask.
+// onApply runs just before the request that changes the Mac is sent.
+export async function brewApply({ machine, catalogKey, formula, kind = 'formula', action = 'install', onApply = () => {} }) {
+  const item = itemFor(action, formula, kind);
   await machine.deliverCatalog(catalogDelivery([item], catalogKey));
   const plan = await machine.plan(item.name, 'global', action === 'upgrade' ? 'upgrade' : undefined);
   onApply();
   const state = await machine.apply(plan);
-  return { formula: item.formula, plan, state };
+  return { [kind]: item[kind], plan, state };
 }
 
 // Homebrew's own words when Machine passed them on, without the layers around
@@ -54,7 +62,7 @@ export function createJobs({ getMachine, getCatalogKey, now = Date.now }) {
         sent = true;
         await machine.packages({ refresh: true });
       } else {
-        await brewApply({ machine, catalogKey: getCatalogKey(), formula: job.name, action: job.action, onApply: () => { sent = true; } });
+        await brewApply({ machine, catalogKey: getCatalogKey(), formula: job.name, kind: job.kind, action: job.action, onApply: () => { sent = true; } });
       }
       job.state = 'done';
     } catch (e) {
@@ -68,12 +76,12 @@ export function createJobs({ getMachine, getCatalogKey, now = Date.now }) {
   return {
     list: () => jobs.map((j) => ({ ...j })),
     busy: () => jobs.some(open),
-    start(action, name = '') {
-      if (action !== 'refresh') brewItem(name); // refuse a bad name before queueing
-      const same = jobs.find((j) => open(j) && j.action === action && j.name === name);
+    start(action, name = '', kind = 'formula') {
+      if (action !== 'refresh') itemFor(action, name, kind); // refuse a bad name before queueing
+      const same = jobs.find((j) => open(j) && j.action === action && j.name === name && j.kind === kind);
       if (same) return { ...same };
       if (jobs.filter(open).length >= MAX_QUEUED) throw Object.assign(new Error('too many package jobs are waiting'), { status: 429 });
-      const job = { id: randomBytes(9).toString('base64url'), action, name, state: 'queued', created: new Date(now()).toISOString() };
+      const job = { id: randomBytes(9).toString('base64url'), action, name, kind, state: 'queued', created: new Date(now()).toISOString() };
       jobs.unshift(job);
       while (jobs.length > KEEP && !open(jobs.at(-1))) jobs.pop();
       tail = tail.then(() => work(job));
