@@ -9,7 +9,11 @@ permissions:
   contents: read
 jobs:
   published:
-    name: Published packages install, set up, and remove completely (macOS)
+    name: Published packages install, set up, and remove completely (macOS${{ matrix.admin == 'terminal-only' && ', terminal-only admin' || '' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        admin: [desktop, terminal-only]
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -21,4 +25,11 @@ jobs:
           git fetch -q --no-tags --depth=1 "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
           git checkout -q --detach FETCH_HEAD
       - name: Install from the public tap, set up, install through HQ, remove everything and compare the Mac
-        run: bash tests/macos-homebrew-ci.sh published
+        run: |
+          check=(bash tests/macos-homebrew-ci.sh published)
+          if [[ '${{ matrix.admin }}' == terminal-only ]]; then
+            other="$RUNNER_TEMP/as-separate-homebrew-admin.sh"
+            curl -fsSL https://raw.githubusercontent.com/true-line/agent-bot-machine/main/tests/fixtures/as-separate-homebrew-admin.sh -o "$other"
+            check=(bash "$other" "${check[@]}")
+          fi
+          "${check[@]}"
