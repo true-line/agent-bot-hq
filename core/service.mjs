@@ -136,9 +136,22 @@ function copyCode(codeDir) {
   execFileSync('/bin/chmod', ['-R', 'u=rwX,go=rX', codeDir]);
 }
 
-function asAccount(home, node, codeDir, args) {
+function asAccount(home, node, codeDir, args, options = {}) {
   return execFileSync('/usr/bin/sudo', ['-u', ACCOUNT, '/usr/bin/env', '-i', `HOME=${home}`, 'PATH=/usr/bin:/bin',
-    node, join(codeDir, 'core', 'main.mjs'), ...args], { encoding: 'utf8', cwd: '/' });
+    node, join(codeDir, 'core', 'main.mjs'), ...args], { encoding: 'utf8', cwd: '/', ...options });
+}
+
+// Runs a command of the installed HQ as its account, so that what it saves
+// is the service's.
+export function asService(args) {
+  const home = accountHome();
+  if (!home || !existsSync(PLIST)) throw new Error('HQ does not run as a service on this Mac yet. Run agent-bot-hq setup first');
+  try { return asAccount(home, stableNode(), CODE_DIR, args, { stdio: 'pipe' }); } catch (e) {
+    // With --json a command says what went wrong on stdout.
+    let said = `${e.stderr ?? ''}`.trim().replace(/^agent-bot-hq: /, '');
+    try { said ||= JSON.parse(e.stdout).error; } catch { /* no JSON */ }
+    throw new Error(said || e.message);
+  }
 }
 
 function requireRoot() {

@@ -24,10 +24,10 @@ brew_apps_not_mine() {
     end'
 }
 own_brew_apps() (
-  cd / || exit
-  list="$(brew_apps_not_mine)" || exit
-  if [ -z "$list" ]; then echo "$(id -un) owns every app that Homebrew manages here."; exit; fi
-  if [ "${1-}" != change ]; then printf '%s\n' "$list"; exit; fi
+  cd / || return
+  list="$(brew_apps_not_mine)" || return
+  if [ -z "$list" ]; then echo "$(id -un) owns every app that Homebrew manages here."; return; fi
+  if [ "${1-}" != change ]; then printf '%s\n' "$list"; return; fi
   printf '%s\n' "$list" | cut -f2 | sudo /bin/sh -c '
     while IFS= read -r app; do
       odd="$(/usr/bin/find "$app" -type f \( -links +1 -o -perm -4000 -o -perm -2000 \) -print -quit)"

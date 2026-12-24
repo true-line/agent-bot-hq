@@ -82,7 +82,7 @@ sudo agent-bot-hq service install
 
 The HQ service (`run`) serves HQ's local UI on `127.0.0.1:8093` (`AGENT_BOT_HQ_UI_PORT` to change, `AGENT_BOT_HQ_UI=off` to turn it off). `agent-bot-hq ui`, run from your own account, gets a one-time sign-in link from the service and opens it (`--no-open` only prints it). It looks on the port the installed service saved, unless `--port` or `AGENT_BOT_HQ_UI_PORT` names another. With no service running, the command serves the UI itself.
 
-Every account on the Mac can reach that port, so the service gives a link only to an account that proves who it is, by creating a file the service names in `/private/tmp`. The file also holds the port the command asked, so another server can't pass on HQ's challenge as its own. The account Machine runs as (the Homebrew owner), root and HQ's own account are allowed. When `ui` can't open a browser, for example in a terminal signed in to another account than the desktop, open the link it prints. Links expire after 10 minutes and sessions after 12 hours.
+Every account on the Mac can reach that port, so the service gives a link only to an account that proves who it is, by creating a file the service names in `/private/tmp`. The file also holds the port the command asked, so another server can't pass on HQ's challenge as its own. The account Machine runs as (the Homebrew owner), root and HQ's own account are allowed. An admin can allow another account, normally the one at the desktop, with `sudo agent-bot-hq ui allow ACCOUNT`. Programs that run as that account can then ask for installs and updates too. `ui disallow ACCOUNT` ends its open sign-ins, and `ui accounts` lists the allowed ones. The page itself can't change the list. When `ui` can't open a browser, for example in a terminal signed in to another account than the desktop, open the link it prints. Links expire after 10 minutes and sessions after 12 hours.
 
 One limit: browsers send a cookie to every port on the same host. If you open a page that another account on this Mac serves on `127.0.0.1`, that server receives HQ's session cookie.
 
@@ -95,8 +95,7 @@ The UI is the Harbor web app built with the `hq` feature tag; point `AGENT_BOT_H
 | `GET /api/hq/packages` | Installed formulae and casks, with newer versions Homebrew knows of |
 | `GET /api/hq/jobs` | Recent package jobs: `queued`, `running`, `done`, `failed` or `unknown`; an automatic update of an open app is `waiting` |
 | `POST /api/hq/jobs` | Start one: `{action, name}`, action `install`, `upgrade` or `refresh`; add `kind: "cask"` to upgrade an app |
-| `GET /api/hq/auto-update` | Whether HQ updates apps by itself (off at first), and when it last looked |
-| `POST /api/hq/auto-update` | Turn that on or off: `{enabled}` |
+| `GET /api/hq/auto-update` | Whether HQ updates apps by itself, and when it last looked. Off until an admin runs `sudo agent-bot-hq auto-update on` |
 | `GET /api/hq/settings/defaults?domain=&key=` | Read one macOS user default of the person at the desktop |
 | `POST /api/hq/settings/defaults` | Write one: `{domain, key, type, value}`, type `bool`, `int`, `float` or `string` |
 | `POST /api/hq/settings/relaunch` | Restart the Dock or Finder so a change shows: `{app}` |
@@ -116,6 +115,7 @@ HQ and the helper meet at a socket in `$AGENT_BOT_HQ_SESSION_DIR`, a folder only
 | `keys.mjs` | HQ's Ed25519 keys as 32-byte seeds in HQ's home |
 | `ui.mjs` | The local UI server and its HQ API |
 | `autoupdate.mjs` | Updates closed apps in the background, when switched on (off by default, needs a Machine that knows `upgrade_closed`) |
+| `accounts.mjs` | The accounts an admin lets use the local UI |
 | `signin.mjs` | Which account may open the local UI, and the `ui` command's side of it |
 | `session.mjs` | The login helper that changes settings as the person at the desktop, and HQ's side of it |
 | `packages.mjs` | Install, upgrade and refresh jobs through Machine |

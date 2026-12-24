@@ -2,6 +2,7 @@
 // agent-bot-hq: the pilot HQ core. See core/README.md.
 import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
+import { userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createHarbor } from './harbor.mjs';
 import { ensureHome as loadHome, fingerprint, hqHome, loadKey } from './keys.mjs';
@@ -23,6 +24,11 @@ const USAGE = `usage: agent-bot-hq <command> [--json]
   defaults read DOMAIN KEY            read one macOS user default through Machine
   defaults write DOMAIN KEY TYPE VAL  write one (TYPE is bool, int, float or string)
   ui [--port N] [--no-open]  open the local UI, signed in, in your browser
+  ui allow ACCOUNT       (macOS, sudo) let another account of this Mac open the local UI
+  ui disallow ACCOUNT    (macOS, sudo) stop that, and end its open sign-ins
+  ui accounts            (macOS, sudo) list those accounts
+  auto-update on|off     (macOS, sudo) keep apps up to date in the background, or stop that
+  auto-update            (macOS, sudo) show whether that is on
   connect [--force]      connect this Mac to Harbor; prints a code to approve there
   harbor status          show whether this Mac is connected to Harbor
   harbor check-in        call in to Harbor once, so it shows this Mac as active
@@ -52,6 +58,16 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
   const home = hqHome(env);
   const print = (human, data) => out(json ? JSON.stringify(data) : human);
   const [cmd, sub, arg] = args;
+  // Admin controls are commands, never part of the local UI. Root passes one
+  // on to HQ's account, which keeps the setting; true when that is done.
+  const forAdmin = () => {
+    if (process.getuid() === 0) {
+      out(service.asService(argv).trimEnd());
+      return true;
+    }
+    if (userInfo().username !== service.ACCOUNT) throw new Error(`run this as an admin of this Mac: sudo agent-bot-hq ${args.join(' ')}`);
+    return false;
+  };
 
   if (cmd === 'pair' && !sub) {
     const key = loadKey(home, 'channel');
@@ -123,6 +139,28 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
     await show(ui.newLink());
     await new Promise((resolve) => { for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, resolve); });
     await ui.close();
+    return 0;
+  }
+
+  if (cmd === 'ui' && (['allow', 'disallow'].includes(sub) && arg && args.length === 3 || sub === 'accounts' && args.length === 2)) {
+    if (forAdmin()) return 0;
+    const { allowAccount, disallowAccount, uiAccounts } = await import('./accounts.mjs');
+    const accounts = { allow: allowAccount, disallow: disallowAccount, accounts: uiAccounts }[sub](home, arg);
+    const names = accounts.map((a) => a.name);
+    print({
+      allow: `${arg} can now run agent-bot-hq ui. From that page it can install and update packages and apps on this Mac.`,
+      disallow: `${arg} can no longer use HQ's local UI.`,
+      accounts: names.join('\n') || 'No account besides the one that owns Homebrew.',
+    }[sub], { accounts: names });
+    return 0;
+  }
+
+  if (cmd === 'auto-update' && (args.length === 1 || ['on', 'off'].includes(sub) && args.length === 2)) {
+    if (forAdmin()) return 0;
+    const { autoUpdateOn, setAutoUpdate } = await import('./autoupdate.mjs');
+    if (sub) setAutoUpdate(home, sub === 'on');
+    const enabled = autoUpdateOn(home);
+    print(enabled ? 'HQ keeps apps up to date in the background.' : 'Automatic app updates are off.', { enabled });
     return 0;
   }
 

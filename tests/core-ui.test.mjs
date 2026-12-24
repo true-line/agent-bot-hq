@@ -8,8 +8,9 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { keyFromSeed } from '../core/keys.mjs';
 import { MachineRefused } from '../core/machine.mjs';
-import { createAutoUpdate } from '../core/autoupdate.mjs';
+import { createAutoUpdate, setAutoUpdate } from '../core/autoupdate.mjs';
 import { brewApply, createJobs } from '../core/packages.mjs';
+import { allowAccount, disallowAccount, uiAccountUids } from '../core/accounts.mjs';
 import { createSignIn, openLink, PROOF_DIR, proofText, requestLink } from '../core/signin.mjs';
 import { otherDesktop, startUi } from '../core/ui.mjs';
 
@@ -309,7 +310,8 @@ test('automatic updates take closed apps only, and try an open one again', async
   await auto.tick();
   assert.deepEqual([calls, auto.status()], [[], { enabled: false }]);
 
-  auto.set(true);
+  setAutoUpdate(home, true);
+  assert.deepEqual([auto.sync(), auto.sync()], [true, false]);
   await auto.tick();
   assert.deepEqual(calls.splice(0), ['refresh', 'upgrade_closed closed', 'upgrade_closed open', 'upgrade_closed broken']);
   assert.deepEqual(jobs.list().map((j) => [j.name, j.state]), [['broken', 'failed'], ['open', 'waiting'], ['closed', 'done'], ['', 'done']]);
@@ -332,25 +334,22 @@ test('automatic updates take closed apps only, and try an open one again', async
   time += 24 * HOUR;
   await auto.tick();
   assert.deepEqual(calls.splice(0), ['refresh', 'upgrade_closed broken']);
-  auto.set(false);
+  setAutoUpdate(home, false);
   time += 24 * HOUR;
   await auto.tick();
   assert.deepEqual(calls, []);
 });
 
-test('the page switches automatic updates on and off', async (t) => {
-  const { ui, port, cookie, csrf, machine } = await signedIn(t);
+test('the page shows whether automatic updates are on, and cannot change it', async (t) => {
+  const home = join(mkdtempSync(join(tmpdir(), 'hq-auto-')), 'home');
+  const { port, cookie, csrf } = await signedIn(t, { home });
   const headers = { Cookie: cookie, 'X-CSRF-Token': csrf, Origin: `http://127.0.0.1:${port}` };
   const get = async () => (await call(port, '/api/hq/auto-update', { headers })).json;
-  const post = (body, h = headers) => call(port, '/api/hq/auto-update', { method: 'POST', headers: h, body });
   assert.deepEqual(await get(), { enabled: false });
-  assert.equal((await post({ enabled: true }, { Cookie: cookie })).status, 403);
-  assert.equal((await post({ enabled: 'yes' })).status, 400);
-  assert.equal(machine.calls.length, 0);
-  assert.equal((await post({ enabled: true })).json.enabled, true);
-  await ui.jobs.settled();
-  assert.deepEqual(machine.calls[0], ['packages', { refresh: true }]);
-  assert.equal((await post({ enabled: false })).json.enabled, false);
+  setAutoUpdate(home, true);
+  assert.deepEqual(await get(), { enabled: true });
+  assert.equal((await call(port, '/api/hq/auto-update', { method: 'POST', headers, body: { enabled: false } })).status, 404);
+  assert.deepEqual(await get(), { enabled: true });
 });
 
 test('the same package is not queued twice', async (t) => {
@@ -392,7 +391,7 @@ test('the command gets a link only for an allowed account', async (t) => {
   const link = new URL(await requestLink(port));
   assert.equal((await call(port, link.pathname + link.search)).status, 303);
   uids = new Set([process.getuid() + 1]);
-  await assert.rejects(requestLink(port), /account that owns Homebrew/);
+  await assert.rejects(requestLink(port), /sudo agent-bot-hq ui allow /);
   assert.equal((await call(port, '/local/challenge', { method: 'POST', headers: { Origin: `http://127.0.0.1:${port}` }, body: {} })).status, 403);
   assert.equal((await call(port, '/local/challenge')).status, 403);
 });
@@ -402,7 +401,7 @@ test('a sign-in proof needs the caller key, the right content and an unlinked fi
   const proof = (c) => proofText(c.nonce, 8093);
   const attempt = (write, key) => {
     const c = s.challenge();
-    try { write(c); return s.prove(c.nonce, key ?? c.key); } finally { rmSync(c.path, { force: true }); }
+    try { write(c); return s.prove(c.nonce, key ?? c.key) === process.getuid(); } finally { rmSync(c.path, { force: true }); }
   };
   assert.equal(attempt((c) => writeFileSync(c.path, proof(c))), true);
   assert.equal(attempt((c) => writeFileSync(c.path, proof(c)), 'x'.repeat(43)), false);
@@ -414,8 +413,34 @@ test('a sign-in proof needs the caller key, the right content and an unlinked fi
   assert.equal(attempt((c) => { writeFileSync(other, proof(c)); symlinkSync(other, c.path); }), false);
   const c = s.challenge();
   writeFileSync(c.path, proof(c));
-  assert.deepEqual([s.prove(c.nonce, c.key), s.prove(c.nonce, c.key)], [true, false]);
+  assert.deepEqual([s.prove(c.nonce, c.key), s.prove(c.nonce, c.key)], [process.getuid(), null]);
   rmSync(c.path);
+});
+
+test('an admin can let another account use the UI, and take that back', async (t) => {
+  const home = join(mkdtempSync(join(tmpdir(), 'hq-accounts-')), 'home');
+  const numbers = { user: 501, other: 502, _www: 70 };
+  const uidOf = (name) => numbers[name] ?? null;
+  assert.deepEqual(uiAccountUids(home, uidOf), []);
+  allowAccount(home, 'other', uidOf);
+  allowAccount(home, 'user', uidOf);
+  allowAccount(home, 'user', uidOf);
+  assert.deepEqual(uiAccountUids(home, uidOf), [502, 501]);
+  assert.throws(() => allowAccount(home, 'nobody-here', uidOf), /no account named/);
+  assert.throws(() => allowAccount(home, '_www', uidOf), /not a person's account/);
+  // Another account got the number of a deleted one.
+  delete numbers.other;
+  numbers.next = 502;
+  assert.deepEqual(uiAccountUids(home, uidOf), [501]);
+  disallowAccount(home, 'user');
+  assert.deepEqual(uiAccountUids(home, uidOf), []);
+  assert.throws(() => disallowAccount(home, 'user'), /not on the list/);
+
+  const uids = new Set([process.getuid()]);
+  const { port, cookie } = await signedIn(t, { uids: () => uids });
+  assert.equal((await call(port, '/api/hq/jobs', { headers: { Cookie: cookie } })).status, 200);
+  uids.clear();
+  assert.equal((await call(port, '/api/hq/jobs', { headers: { Cookie: cookie } })).status, 401);
 });
 
 // A server on another port, run by someone else, answering the command.
@@ -465,7 +490,7 @@ test('the proof is readable by the HQ account under a strict umask', async (t) =
     return { status: 403, json: {} };
   });
   const before = process.umask(0o077);
-  try { await assert.rejects(requestLink(port), /account that owns Homebrew/); } finally { process.umask(before); }
+  try { await assert.rejects(requestLink(port), /sudo agent-bot-hq ui allow /); } finally { process.umask(before); }
   assert.equal(mode, 0o644);
 });
 

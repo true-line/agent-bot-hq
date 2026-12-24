@@ -9,17 +9,19 @@
 //   POST /local/sign-in {nonce, key} -> { url }
 //
 // Allowed: the account Machine runs as (the Homebrew owner, whose packages
-// and settings the UI changes), root, and the account HQ itself runs as. The
-// file is world-readable and holds only the nonce and the port; key never
-// leaves the caller, so another account that sees the file can't use it. The
-// port stops another account's server from passing on HQ's challenge as its
-// own and signing in with the answer. Requiring one link and this content
-// stops a hard link to someone else's file.
+// and settings the UI changes), root, the account HQ itself runs as, and the
+// accounts an admin allowed (accounts.mjs). The file is world-readable and
+// holds only the nonce and the port; key never leaves the caller, so another
+// account that sees the file can't use it. The port stops another account's
+// server from passing on HQ's challenge as its own and signing in with the
+// answer. Requiring one link and this content stops a hard link to someone
+// else's file.
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
+import { uiAccountUids } from './accounts.mjs';
 
 const CHALLENGE_MS = 30_000;
 const MAX_CHALLENGES = 64;
@@ -30,9 +32,10 @@ const proofPath = (nonce) => join(PROOF_DIR, `agent-bot-hq-signin-${nonce}`);
 export const proofText = (nonce, port) => `${nonce} ${port}`;
 
 // The accounts the UI opens for.
-export function allowedUids(channel) {
+export function allowedUids(channel, home) {
   const uids = new Set([0, process.getuid()]);
   try { uids.add(lstatSync(join(channel, 'daemon.pub')).uid); } catch { /* no Machine */ }
+  try { for (const uid of uiAccountUids(home)) uids.add(uid); } catch (e) { console.error(`agent-bot-hq: cannot read the allowed accounts: ${e.message}`); }
   return uids;
 }
 
@@ -48,22 +51,23 @@ export function createSignIn({ uids, port, now = Date.now }) {
       open.set(nonce, { key, until: now() + CHALLENGE_MS });
       return { nonce, key, path: proofPath(nonce) };
     },
-    // True once, when an allowed account created the challenge's file.
+    // The allowed account that created the challenge's file, once, or null.
     prove(nonce, key) {
       const c = typeof nonce === 'string' ? open.get(nonce) : undefined;
-      if (!c || typeof key !== 'string') return false;
+      if (!c || typeof key !== 'string') return null;
       const a = Buffer.from(key);
       const b = Buffer.from(c.key);
-      if (a.length !== b.length || !timingSafeEqual(a, b)) return false;
+      if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
       open.delete(nonce);
-      if (c.until < now()) return false;
+      if (c.until < now()) return null;
       let fd;
-      try { fd = openSync(proofPath(nonce), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return false; }
+      try { fd = openSync(proofPath(nonce), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return null; }
       try {
         const st = fstatSync(fd);
         const want = proofText(nonce, port());
-        return st.isFile() && st.nlink === 1 && st.size === want.length && uids().has(st.uid) && readFileSync(fd, 'utf8') === want;
-      } catch { return false; } finally { closeSync(fd); }
+        const good = st.isFile() && st.nlink === 1 && st.size === want.length && uids().has(st.uid) && readFileSync(fd, 'utf8') === want;
+        return good ? st.uid : null;
+      } catch { return null; } finally { closeSync(fd); }
     },
   };
 }
@@ -104,7 +108,7 @@ export async function requestLink(port) {
     } finally { closeSync(fd); }
     const got = await post(port, '/local/sign-in', { nonce, key });
     if (got.status === 403) {
-      throw new Error("HQ's local UI opens only for the account that owns Homebrew on this Mac. Run this from that account, or with sudo");
+      throw new Error(`HQ's local UI is not open to ${userInfo().username} yet. An admin of this Mac can allow it with:\n\n  sudo agent-bot-hq ui allow ${userInfo().username}\n`);
     }
     const url = got.json?.url;
     // The link goes into a page openLink opens, so nothing but a link passes.
