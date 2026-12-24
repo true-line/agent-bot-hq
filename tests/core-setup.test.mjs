@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { homebrewPackage, plist, uiPort, uiSettings, untilPackageRemoved } from '../core/service.mjs';
+import { desktopUids, homebrewPackage, plist, sessionPlist, uiPort, uiSettings, untilPackageRemoved } from '../core/service.mjs';
 import { clearHomebrewTraces, field, reason, setup, uninstall } from '../core/setup.mjs';
 
 const MACHINE = '/opt/homebrew/bin/managed-machine';
@@ -157,4 +157,22 @@ test('a packaged service is tied to its Homebrew link', async () => {
   await untilPackageRemoved(opt, { every: 1, exists: () => seen.shift() });
   clearTimeout(keep);
   assert.equal(seen.length, 0);
+});
+
+test('the login helper runs in every desktop login, from the service\'s code', () => {
+  const xml = sessionPlist({ node: '/n', codeDir: '/c d', packagePath: '/opt/homebrew/opt/agent-bot-hq' });
+  assert.match(xml, /<key>LimitLoadToSessionType<\/key><string>Aqua<\/string>/);
+  assert.match(xml, /<string>\/n<\/string>\s*<string>\/c d\/core\/main\.mjs<\/string>\s*<string>session<\/string>/);
+  assert.match(xml, /<key>AGENT_BOT_HQ_SESSION_DIR<\/key><string>\/var\/agent-bot-hq-session<\/string>/);
+  assert.match(xml, /PathState/);
+  assert.doesNotMatch(xml, /UserName|StandardOutPath|StandardErrorPath/);
+});
+
+test('only people signed in to the desktop are found', () => {
+  const exec = (cmd, args) => {
+    if (cmd.endsWith('dscl')) return '_agent-bot-hq            300\nroot                     0\na                        501\nbrewadmin                502\n';
+    if (args[1] !== 'gui/501') throw Object.assign(new Error('no domain'), { status: 125 });
+    return '';
+  };
+  assert.deepEqual(desktopUids(exec), ['501']);
 });

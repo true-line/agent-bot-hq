@@ -216,6 +216,7 @@ export async function install({ codeDir = CODE_DIR, env = uiSettings(process.env
   } catch {
     throw new Error(`${ACCOUNT} cannot run ${node}. Install Node with Homebrew (brew install node) and run this with that node`);
   }
+  await stopSessions();
   try { execFileSync('/bin/launchctl', ['bootout', `system/${LABEL}`], { stdio: 'ignore' }); } catch { /* not loaded */ }
   copyCode(codeDir);
   // HQ makes its channel key in its own home, as its own account.
@@ -228,14 +229,19 @@ export async function install({ codeDir = CODE_DIR, env = uiSettings(process.env
   writeRootPlist(PLIST, plist({ node, codeDir, home, env: { ...env, AGENT_BOT_HQ_SESSION_DIR: SESSION_DIR }, packagePath }));
   writeRootPlist(SESSION_PLIST, sessionPlist({ node, codeDir, packagePath }));
   execFileSync('/bin/launchctl', ['bootstrap', 'system', PLIST]);
+  // Accounts that sign in later get the helper from launchd.
+  for (const uid of desktopUids()) execFileSync('/bin/launchctl', ['bootstrap', `gui/${uid}`, SESSION_PLIST]);
   return { label: LABEL, account: ACCOUNT, home, code: codeDir, node, plist: PLIST, pair };
 }
 
-export function uninstall({ codeDir = CODE_DIR } = {}) {
+export async function uninstall({ codeDir = CODE_DIR } = {}) {
   requireRoot();
+  await stopSessions();
+  rmSync(SESSION_PLIST, { force: true });
   try { execFileSync('/bin/launchctl', ['bootout', `system/${LABEL}`], { stdio: 'ignore' }); } catch { /* not loaded */ }
   rmSync(PLIST, { force: true });
   rmSync(codeDir, { recursive: true, force: true });
+  rmSync(SESSION_DIR, { recursive: true, force: true });
   // The account and HQ's keys stay: Machine created the account, and the
   // keys are what Machine and Harbor know this HQ by.
   return { label: LABEL, removed: [PLIST, SESSION_PLIST, SESSION_DIR, codeDir] };

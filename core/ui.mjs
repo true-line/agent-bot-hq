@@ -17,6 +17,7 @@ import { validCask, validFormula } from './catalog.mjs';
 import { loadKey } from './keys.mjs';
 import { channelDir, createMachineClient, MachineRefused } from './machine.mjs';
 import { createJobs } from './packages.mjs';
+import { desktopUid, HelperRefused, startSessions } from './session.mjs';
 import { allowedUids, createSignIn } from './signin.mjs';
 
 const TYPES = {
@@ -48,11 +49,11 @@ export function uiDir(env = process.env) {
 // True when someone else is logged in to the desktop: a change would then
 // silently miss the person using the page. False when Machine's account is
 // not known, as Machine's own error says more.
-export function otherDesktop(channel, { os = platform(), console = '/dev/console' } = {}) {
+export function otherDesktop(channel, { os = platform(), desktop = desktopUid } = {}) {
   if (os !== 'darwin') return false;
   let machine;
   try { machine = lstatSync(join(channel, 'daemon.pub')).uid; } catch { return false; }
-  return statSync(console).uid !== machine;
+  return desktop() !== machine;
 }
 
 // Constant-time string compare; byte lengths are checked first, so odd
@@ -114,12 +115,21 @@ function serveStatic(res, dir, path) {
   send(res, 200, readFileSync(target), { 'Content-Type': TYPES[extname(target)] ?? 'application/octet-stream' });
 }
 
-export async function startUi({ home, env = process.env, port = 8093, machine, catalogKey, dir = uiDir(env), uids = () => allowedUids(channelDir(env)), elsewhere = () => otherDesktop(channelDir(env)), now = Date.now } = {}) {
+export async function startUi({ home, env = process.env, port = 8093, machine, catalogKey, dir = uiDir(env), uids = () => allowedUids(channelDir(env)), elsewhere = () => otherDesktop(channelDir(env)), sessionDir = env.AGENT_BOT_HQ_SESSION_DIR, desktop = desktopUid, now = Date.now } = {}) {
   const sessions = new Map(); // session id -> { csrf, until }
   const links = new Map(); // one-time sign-in token -> expiry
   const getMachine = () => machine ?? createMachineClient({ home, key: loadKey(home, 'channel'), dir: channelDir(env) });
   const jobs = createJobs({ getMachine, getCatalogKey: () => catalogKey ?? loadKey(home, 'catalog') });
   const signIn = createSignIn({ uids, port: () => server.address().port, now });
+  // The login helper is an extra: without it, HQ still serves everything else.
+  let helpers;
+  if (sessionDir) {
+    try { helpers = await startSessions({ dir: sessionDir }); } catch (e) { console.error(`agent-bot-hq: no login helper: ${e.message}`); }
+  }
+  // Who changes settings for the person at the desktop: their login helper,
+  // else Machine when it runs as them, else nobody. Asked on every request,
+  // because another person can switch to the desktop at any time.
+  const settings = () => helpers?.client(desktop()) ?? (elsewhere() ? null : getMachine());
   const newLink = () => {
     for (const [k, until] of links) if (until < now()) links.delete(k);
     const k = token();
@@ -197,18 +207,18 @@ export async function startUi({ home, env = process.env, port = 8093, machine, c
         }
         return send(res, 202, { job: b.action === 'refresh' ? jobs.start('refresh') : jobs.start(b.action, b.name, kind) });
       }
-      if (url.pathname.startsWith('/api/hq/settings/') && elsewhere()) {
-        return send(res, 409, { error: 'other_account', detail: "Machine runs as the account that owns Homebrew, which is not the one logged in to this Mac's desktop" });
+      const owner = url.pathname.startsWith('/api/hq/settings/') ? settings() : undefined;
+      if (owner === null) {
+        return send(res, 409, { error: 'other_account', detail: "Machine runs as the account that owns Homebrew, which is not the one logged in to this Mac's desktop, and HQ's login helper is not running there" });
       }
       if (url.pathname === '/api/hq/settings/relaunch' && req.method === 'POST') {
         const b = await readJson(req);
         if (b?.app !== 'Dock' && b?.app !== 'Finder') return send(res, 400, { error: 'invalid', detail: 'app is Dock or Finder' });
-        return send(res, 200, await getMachine().relaunch(b.app));
+        return send(res, 200, await owner.relaunch(b.app));
       }
       if (url.pathname === '/api/hq/settings/defaults') {
-        const m = getMachine();
         if (req.method === 'GET') {
-          const got = await m.defaults(url.searchParams.get('domain') ?? '', url.searchParams.get('key') ?? '');
+          const got = await owner.defaults(url.searchParams.get('domain') ?? '', url.searchParams.get('key') ?? '');
           return send(res, 200, got);
         }
         if (req.method === 'POST') {
@@ -216,15 +226,16 @@ export async function startUi({ home, env = process.env, port = 8093, machine, c
           if (typeof b?.domain !== 'string' || typeof b?.key !== 'string' || !SETTING_TYPES.has(b?.type) || typeof b?.value !== 'string') {
             return send(res, 400, { error: 'invalid', detail: 'domain, key, type (bool, int, float or string) and value are strings' });
           }
-          const got = await m.defaults(b.domain, b.key, { type: b.type, value: b.value });
+          const got = await owner.defaults(b.domain, b.key, { type: b.type, value: b.value });
           // The write ran but Machine could not read it back: never a confirmed save.
-          if (got.state === 'unconfirmed') return send(res, 502, { error: 'unconfirmed', detail: 'Machine wrote the setting but could not read it back' });
+          if (got.state === 'unconfirmed') return send(res, 502, { error: 'unconfirmed', detail: 'the setting was written but could not be read back' });
           return send(res, 200, got);
         }
       }
       return send(res, 404, { error: 'not_found' });
     } catch (e) {
       if (e instanceof MachineRefused) return send(res, 502, { error: 'machine_refused', diagnostic: e.diagnostic, detail: e.reason });
+      if (e instanceof HelperRefused) return send(res, 502, { error: 'helper_refused', detail: e.message });
       // Machine may have made the change before its answer was lost.
       if (e.sent && req.method === 'POST') return send(res, 502, { error: 'unconfirmed', detail: e.message });
       return send(res, e.status ?? 500, { error: e.status ? 'invalid' : 'internal', detail: e.message });
@@ -237,6 +248,8 @@ export async function startUi({ home, env = process.env, port = 8093, machine, c
     url: `http://127.0.0.1:${bound}/`,
     newLink,
     jobs,
-    close: () => new Promise((r) => { server.close(r); server.closeAllConnections(); }),
+    close: async () => {
+      await Promise.all([helpers?.close(), new Promise((r) => { server.close(r); server.closeAllConnections(); })]);
+    },
   };
 }

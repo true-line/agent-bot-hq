@@ -1,7 +1,7 @@
 // HQ's local UI server: one-time sign-in, host and CSRF checks, and the
 // settings API over a fake Machine client.
 import assert from 'node:assert/strict';
-import { chownSync, existsSync, linkSync, readdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, readdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -153,15 +153,12 @@ test('settings are refused when another account is on the desktop, and nothing e
 
 test('the desktop account is compared with the one Machine runs as', () => {
   const dir = mkdtempSync(join(tmpdir(), 'hq-desktop-'));
-  const mine = join(dir, 'console');
-  writeFileSync(mine, '');
-  assert.equal(otherDesktop(dir, { os: 'darwin', console: mine }), false); // no Machine
+  const at = (uid, os = 'darwin') => otherDesktop(dir, { os, desktop: () => uid });
+  assert.equal(at(process.getuid() + 1), false); // no Machine
   writeFileSync(join(dir, 'daemon.pub'), '');
-  assert.equal(otherDesktop(dir, { os: 'darwin', console: mine }), false);
-  const other = process.getuid() === 0 ? null : '/dev/null'; // root's
-  if (other) assert.equal(otherDesktop(dir, { os: 'darwin', console: other }), true);
-  else { chownSync(mine, 501, 0); assert.equal(otherDesktop(dir, { os: 'darwin', console: mine }), true); }
-  assert.equal(otherDesktop(dir, { os: 'linux', console: '/missing' }), false);
+  assert.equal(at(process.getuid()), false);
+  assert.equal(at(process.getuid() + 1), true);
+  assert.equal(at(process.getuid() + 1, 'linux'), false);
 });
 
 test('the bundle is served with the app shell for client routes and nothing outside it', async (t) => {

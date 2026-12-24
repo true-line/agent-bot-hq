@@ -186,6 +186,15 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
     return 0;
   }
 
+  // Started by launchd in each desktop login, not by a person.
+  if (cmd === 'session' && !sub) {
+    const { runSession } = await import('./session.mjs');
+    const stop = new AbortController();
+    if (env.AGENT_BOT_HQ_PACKAGE) service.untilPackageRemoved(env.AGENT_BOT_HQ_PACKAGE).then(() => stop.abort());
+    await runSession({ dir: env.AGENT_BOT_HQ_SESSION_DIR, signal: stop.signal });
+    return 0;
+  }
+
   if (cmd === 'run' && !sub) {
     const tick = async () => {
       // A fresh client each time, so `connect --force` from another
