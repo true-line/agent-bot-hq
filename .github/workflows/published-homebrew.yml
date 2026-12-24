@@ -1,0 +1,24 @@
+# Install the published Machine and HQ from the public tap, use them, remove
+# them, and compare the Mac. Run it by hand after a release reaches the tap.
+name: Published Homebrew packages
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/published-homebrew.yml]
+permissions:
+  contents: read
+jobs:
+  published:
+    name: Published packages install, set up, and remove completely (macOS)
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Check out the event revision
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git fetch -q --no-tags --depth=1 "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+      - name: Install from the public tap, set up, install through HQ, remove everything and compare the Mac
+        run: bash tests/macos-homebrew-ci.sh published
