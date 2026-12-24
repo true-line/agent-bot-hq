@@ -23,11 +23,12 @@ export function brewItem(formula, options = []) {
   return { name: formula.split('/').pop(), options, targets: ['global'], provider: 'brew', formula };
 }
 
-// An installed Homebrew app (cask) to upgrade. It names no signer: Machine
-// keeps the app with the team that signed the installed copy.
-export function caskItem(token) {
+// A Homebrew app (cask) to upgrade or install. It names no signer: Machine
+// keeps an installed app with the team that signed it, and wants a new one
+// notarized by Apple.
+export function caskItem(token, action = 'upgrade') {
   if (!validCask(token)) throw new Error(`"${token}" is not a Homebrew cask name`);
-  return { name: token, options: ['upgrade'], targets: ['global'], provider: 'brew', cask: token };
+  return { name: token, options: [action], targets: ['global'], provider: 'brew', cask: token };
 }
 
 export const validCask = (name) => validFormula(name) && !name.includes('/');

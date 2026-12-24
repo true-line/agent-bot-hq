@@ -114,20 +114,63 @@ if [[ "$MACHINE_SRC" != published ]]; then
     app=''
   done
   [[ -n "$app" ]] || fail 'no app in the list fits this check'
-  new="$(brew list --cask --versions "$cask" | awk '{print $2}')"
-  room="$P/Caskroom/$cask"
-  # Make the installed one look old, and mark it so a real replacement shows.
-  mv "$room/$new" "$room/0.0.1"
-  mv "$room/.metadata/$new" "$room/.metadata/0.0.1"
-  # What Machine reads about the installed version, in case it refuses.
-  find "$room/.metadata" -type f
-  jq -c '{uninstall_flight_blocks, uninstall_artifacts}' "$room/.metadata/INSTALL_RECEIPT.json"
+  # What this Mac says about its notarization, in case Machine refuses it.
+  spctl --status || true
+  spctl -a -t exec -vv "/Applications/$app" || true
+  codesign -v --check-notarization -R=notarized "/Applications/$app" || true
+  # Makes the installed $cask look old, links included.
+  make_old() {
+    new="$(brew list --cask --versions "$cask" | awk '{print $2}')"
+    room="$P/Caskroom/$cask"
+    mv "$room/$new" "$room/0.0.1"
+    mv "$room/.metadata/$new" "$room/.metadata/0.0.1"
+    find "$P/bin" -type l -lname "$room/$new/*" | while read -r link; do ln -sfn "$(readlink "$link" | sed "s|^$room/$new/|$room/0.0.1/|")" "$link"; done
+    # What Machine reads about the installed version, in case it refuses.
+    find "$room/.metadata" -type f
+    jq -c '{uninstall_flight_blocks, uninstall_artifacts}' "$room/.metadata/INSTALL_RECEIPT.json"
+  }
+  make_old
   before="$(stat -f '%i' "/Applications/$app/Contents/Info.plist")"
   installed() { as_hq brew list --json | jq -c --arg n "$cask" '.packages[] | select(.name == $n and .kind == "cask")'; }
   installed | tee /dev/stderr | jq -e '.version == "0.0.1" and .outdated and .upgradable'
-  as_hq brew upgrade --cask "$cask" --json | jq -e '.state == "applied"'
+  as_hq brew upgrade --cask "$cask" --json | tee /dev/stderr | jq -e '.state == "applied"'
   installed | jq -e --arg v "$new" '.version == $v and (.outdated | not)'
   [[ "$(stat -f '%i' "/Applications/$app/Contents/Info.plist")" != "$before" ]] || fail 'the app was not replaced'
+
+  step 'HQ leaves an app alone when another account owns it'
+  make_old
+  sudo chown -R root "/Applications/$app"
+  before="$(stat -f '%i' "/Applications/$app/Contents/Info.plist")"
+  installed | tee /dev/stderr | jq -e '.why == "owner" and (.upgradable | not)'
+  if as_hq brew upgrade --cask "$cask" --json; then fail 'an app of another account was updated'; fi
+  [[ "$(stat -f '%i' "/Applications/$app/Contents/Info.plist")" == "$before" ]] || fail 'the refused app was changed'
+  sudo chown -R "$(id -un)" "/Applications/$app"
+  brew uninstall --cask "$cask"
+
+  step 'HQ installs an app by its name'
+  as_hq brew install "$cask" --json | tee /dev/stderr | jq -e --arg c "$cask" '.state == "applied" and .cask == $c'
+  codesign --verify --deep "/Applications/$app"
+  installed | jq -e '.outdated | not'
+  brew uninstall --cask "$cask"
+  # An app that Homebrew did not install stays.
+  mkdir "/Applications/$app"
+  if as_hq brew install "$cask" --json; then fail 'an app that Homebrew did not install was replaced'; fi
+  rmdir "/Applications/$app"
+
+  step 'HQ says why a name cannot be installed'
+  if said="$(as_hq brew install perplexity 2>&1)"; then fail 'an app without a checksum was installed'; fi
+  grep -F 'brew install --cask perplexity' <<< "$said" || fail "unclear: $said"
+  if said="$(as_hq brew install agent-bot-no-such-name 2>&1)"; then fail 'a missing name was installed'; fi
+  grep -F 'no package or app named agent-bot-no-such-name' <<< "$said" || fail "unclear: $said"
+
+  step 'HQ updates a command-line tool that is a cask'
+  cask=junie
+  brew install --cask "$cask"
+  make_old
+  installed | tee /dev/stderr | jq -e '.outdated and .upgradable'
+  as_hq brew upgrade --cask "$cask" --json | tee /dev/stderr | jq -e '.state == "applied"'
+  installed | jq -e --arg v "$new" '.version == $v and (.outdated | not)'
+  find "$P/bin" -type l -lname "$room/$new/*" | grep -q . || fail 'the tool is not linked'
   brew uninstall --cask "$cask"
 fi
 
