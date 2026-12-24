@@ -94,7 +94,7 @@ export async function startSessions({ dir, timeoutMs = REQUEST_MS }) {
         proof = createSignIn({ uids: () => new Set([uid]), port: () => PURPOSE });
         challenge = proof.challenge();
         write(sock, { path: challenge.path, nonce: challenge.nonce });
-      } else if (m.ready === true && proof.prove(challenge.nonce, challenge.key)) {
+      } else if (m.ready === true && proof.prove(challenge.nonce, challenge.key) !== null) {
         clearTimeout(late);
         settle();
         helper = { sock, waiting: new Map() };

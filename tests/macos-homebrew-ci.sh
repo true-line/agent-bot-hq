@@ -100,6 +100,26 @@ as_hq() { (cd / && sudo -u _agent-bot-hq -H "$HQ" "$@"); }
 as_hq brew install hello --json | jq -e '.state == "applied"'
 brew list --versions hello
 
+person="$(stat -f %Su /dev/console)"
+if [[ "$MACHINE_SRC" != published ]]; then
+  jq -e --arg p "$person" --arg me "$(id -un)" 'if $p == $me then has("allow") | not else .allow == $p end' "$WORK/setup.json"
+fi
+if [[ "$MACHINE_SRC" != published && "$person" != "$(id -un)" ]]; then
+  step 'The desktop account opens the UI once an admin allows it'
+  person_ui() { (cd / && sudo -H -u "$person" "$HQ" ui --json); }
+  if said="$(person_ui 2>&1)"; then fail 'an account that nobody allowed got a link'; fi
+  grep -F "sudo agent-bot-hq ui allow $person" <<< "$said" || fail "unclear: $said"
+  if (cd / && sudo -H -u "$person" "$HQ" ui allow "$person"); then fail 'the desktop account allowed itself'; fi
+  sudo "$HQ" ui allow "$person"
+  sudo "$HQ" ui accounts --json | jq -e --arg p "$person" '.accounts == [$p]'
+  link="$(person_ui | jq -r .sign_in_url)"
+  curl -fsS -o /dev/null -c "$WORK/person" "$link"
+  curl -fsS -b "$WORK/person" "${link%%/auth*}/api/hq/packages" | jq -e '.packages | length > 0'
+  sudo "$HQ" ui disallow "$person"
+  [[ "$(curl -sS -o /dev/null -w '%{http_code}' -b "$WORK/person" "${link%%/auth*}/api/hq/packages")" == 401 ]] || fail 'the session outlived the permission'
+  if person_ui; then fail 'the account still gets a link'; fi
+fi
+
 if [[ "$MACHINE_SRC" != published ]]; then
   step 'HQ updates an outdated app through Machine, which runs as a LaunchDaemon'
   app='' cask=''
@@ -140,15 +160,13 @@ if [[ "$MACHINE_SRC" != published ]]; then
   step 'Automatic updates wait for an open app, then update it'
   make_old
   xattr -dr com.apple.quarantine "/Applications/$app" # no question at the first launch
-  person="$(stat -f %Su /dev/console)" uid="$(stat -f %u /dev/console)"
+  uid="$(stat -f %u /dev/console)"
   app_pids() { pgrep -f "^/Applications/$app/Contents/MacOS/"; }
   (cd / && sudo launchctl asuser "$uid" sudo -H -u "$person" open -g "/Applications/$app")
   for _ in $(seq 30); do app_pids >/dev/null && break; sleep 1; done
   app_pids || fail 'the app did not open'
   UI="$("$HQ" ui --json | jq -r '.url | rtrimstr("/")')"
   curl -fsS -o /dev/null -c "$WORK/cookies" "$("$HQ" ui --json | jq -r .sign_in_url)"
-  csrf="$(curl -fsS -b "$WORK/cookies" "$UI/api/web/session" | jq -r .csrf)"
-  auto() { curl -fsS -b "$WORK/cookies" -H "Origin: $UI" -H "X-CSRF-Token: $csrf" -d "{\"enabled\":$1}" "$UI/api/hq/auto-update"; }
   # The state of the last job for the app, once HQ has no open job.
   job_state() {
     curl -fsS -b "$WORK/cookies" "$UI/api/hq/jobs" | jq -r --arg n "$cask" \
@@ -159,18 +177,19 @@ if [[ "$MACHINE_SRC" != published ]]; then
     curl -fsS -b "$WORK/cookies" "$UI/api/hq/jobs" | jq -c '.jobs[]'
     fail "the app's automatic update is not $1"
   }
-  auto true | jq -e .enabled
+  sudo "$HQ" auto-update on --json | jq -e .enabled
+  curl -fsS -b "$WORK/cookies" "$UI/api/hq/auto-update" | jq -e .enabled
   jobs_are waiting
   installed | jq -e '.version == "0.0.1"'
   app_pids || fail 'the open app was closed'
   app_pids | xargs sudo kill
   for _ in $(seq 30); do app_pids >/dev/null || break; sleep 1; done
-  auto false | jq -e '.enabled | not'
-  sleep 5 # the round that was running ends
-  auto true | jq -e .enabled # starts a new round now, not in 15 minutes
+  sudo "$HQ" auto-update off --json | jq -e '.enabled | not'
+  sleep 30 # HQ sees it, and the round that was running ends
+  sudo "$HQ" auto-update on # starts a new round now, not in 15 minutes
   jobs_are 'done'
   installed | jq -e '.outdated | not'
-  auto false
+  sudo "$HQ" auto-update off
 
   step 'HQ leaves an app alone when another account owns it'
   make_old

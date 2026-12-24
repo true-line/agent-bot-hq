@@ -13,7 +13,7 @@ import { createServer } from 'node:http';
 import { hostname, platform } from 'node:os';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createAutoUpdate, TICK_MS } from './autoupdate.mjs';
+import { createAutoUpdate, SYNC_MS, TICK_MS } from './autoupdate.mjs';
 import { validCask, validFormula } from './catalog.mjs';
 import { hqHome, loadKey } from './keys.mjs';
 import { channelDir, createMachineClient, MachineRefused } from './machine.mjs';
@@ -116,9 +116,9 @@ function serveStatic(res, dir, path) {
   send(res, 200, readFileSync(target), { 'Content-Type': TYPES[extname(target)] ?? 'application/octet-stream' });
 }
 
-export async function startUi({ env = process.env, home = hqHome(env), port = 8093, machine, catalogKey, dir = uiDir(env), uids = () => allowedUids(channelDir(env)), elsewhere = () => otherDesktop(channelDir(env)), sessionDir = env.AGENT_BOT_HQ_SESSION_DIR, desktop = desktopUid, now = Date.now } = {}) {
-  const sessions = new Map(); // session id -> { csrf, until }
-  const links = new Map(); // one-time sign-in token -> expiry
+export async function startUi({ env = process.env, home = hqHome(env), port = 8093, machine, catalogKey, dir = uiDir(env), uids = () => allowedUids(channelDir(env), home), elsewhere = () => otherDesktop(channelDir(env)), sessionDir = env.AGENT_BOT_HQ_SESSION_DIR, desktop = desktopUid, now = Date.now } = {}) {
+  const sessions = new Map(); // session id -> { csrf, until, uid }
+  const links = new Map(); // one-time sign-in token -> { until, uid }
   const getMachine = () => machine ?? createMachineClient({ home, key: loadKey(home, 'channel'), dir: channelDir(env) });
   const jobs = createJobs({ getMachine, getCatalogKey: () => catalogKey ?? loadKey(home, 'catalog') });
   const autoUpdate = createAutoUpdate({ home, jobs, getMachine, now });
@@ -132,10 +132,11 @@ export async function startUi({ env = process.env, home = hqHome(env), port = 80
   // else Machine when it runs as them, else nobody. Asked on every request,
   // because another person can switch to the desktop at any time.
   const settings = () => helpers?.client(desktop()) ?? (elsewhere() ? null : getMachine());
-  const newLink = () => {
-    for (const [k, until] of links) if (until < now()) links.delete(k);
+  // uid: the account that asked for the link.
+  const newLink = (uid = process.getuid()) => {
+    for (const [k, l] of links) if (l.until < now()) links.delete(k);
     const k = token();
-    links.set(k, now() + LINK_MS);
+    links.set(k, { until: now() + LINK_MS, uid });
     return `http://127.0.0.1:${server.address().port}/auth?token=${k}`;
   };
 
@@ -148,13 +149,13 @@ export async function startUi({ env = process.env, home = hqHome(env), port = 80
 
       if (url.pathname === '/auth') {
         const given = url.searchParams.get('token');
-        const link = req.method === 'GET' ? [...links.keys()].find((k) => same(given, k)) : undefined;
-        const fresh = link !== undefined && links.get(link) >= now();
-        links.delete(link); // one time
-        if (!fresh) return send(res, 403, 'This sign-in link was already used or has expired. Run agent-bot-hq ui for a new one.\n');
+        const key = req.method === 'GET' ? [...links.keys()].find((k) => same(given, k)) : undefined;
+        const link = links.get(key);
+        links.delete(key); // one time
+        if (!link || link.until < now()) return send(res, 403, 'This sign-in link was already used or has expired. Run agent-bot-hq ui for a new one.\n');
         for (const [k, s] of sessions) if (s.until < now()) sessions.delete(k);
         const id = token();
-        sessions.set(id, { csrf: token(), until: now() + SESSION_MS });
+        sessions.set(id, { csrf: token(), until: now() + SESSION_MS, uid: link.uid });
         return send(res, 303, '', { Location: '/', 'Set-Cookie': `hq_session=${id}; HttpOnly; SameSite=Strict; Path=/` });
       }
 
@@ -165,7 +166,8 @@ export async function startUi({ env = process.env, home = hqHome(env), port = 80
         if (url.pathname === '/local/challenge') return send(res, 200, signIn.challenge());
         if (url.pathname === '/local/sign-in') {
           const b = await readJson(req);
-          return signIn.prove(b?.nonce, b?.key) ? send(res, 200, { url: newLink() }) : send(res, 403, { error: 'account_not_allowed' });
+          const uid = signIn.prove(b?.nonce, b?.key);
+          return uid === null ? send(res, 403, { error: 'account_not_allowed' }) : send(res, 200, { url: newLink(uid) });
         }
         return send(res, 404, { error: 'not_found' });
       }
@@ -174,7 +176,8 @@ export async function startUi({ env = process.env, home = hqHome(env), port = 80
 
       const sid = cookies(req).hq_session;
       const session = sid ? sessions.get(sid) : undefined;
-      const csrf = session && session.until >= now() ? session.csrf : undefined;
+      // An account that is no longer allowed loses its sessions at once.
+      const csrf = session && session.until >= now() && uids().has(session.uid) ? session.csrf : undefined;
       // Another page on this Mac (localhost on another port) counts as same
       // site, so its requests can carry the cookie. Only this app's may.
       const from = req.headers['sec-fetch-site'];
@@ -209,15 +212,7 @@ export async function startUi({ env = process.env, home = hqHome(env), port = 80
         }
         return send(res, 202, { job: b.action === 'refresh' ? jobs.start('refresh') : jobs.start(b.action, b.name, kind) });
       }
-      if (url.pathname === '/api/hq/auto-update') {
-        if (req.method === 'POST') {
-          const b = await readJson(req);
-          if (typeof b?.enabled !== 'boolean') return send(res, 400, { error: 'invalid', detail: 'enabled is true or false' });
-          autoUpdate.set(b.enabled);
-          void autoUpdate.tick();
-        }
-        if (req.method === 'GET' || req.method === 'POST') return send(res, 200, autoUpdate.status());
-      }
+      if (url.pathname === '/api/hq/auto-update' && req.method === 'GET') return send(res, 200, autoUpdate.status());
       const owner = url.pathname.startsWith('/api/hq/settings/') ? settings() : undefined;
       if (owner === null) {
         return send(res, 409, { error: 'other_account', detail: "Machine runs as the account that owns Homebrew, which is not the one logged in to this Mac's desktop, and HQ's login helper is not running there" });
@@ -258,12 +253,15 @@ export async function startUi({ env = process.env, home = hqHome(env), port = 80
   void autoUpdate.tick();
   const timer = setInterval(() => void autoUpdate.tick(), TICK_MS);
   timer.unref();
+  const watch = setInterval(() => { if (autoUpdate.sync()) void autoUpdate.tick(); }, SYNC_MS);
+  watch.unref();
   return {
     url: `http://127.0.0.1:${bound}/`,
     newLink,
     jobs,
     close: async () => {
       clearInterval(timer);
+      clearInterval(watch);
       await Promise.all([helpers?.close(), new Promise((r) => { server.close(r); server.closeAllConnections(); })]);
     },
   };

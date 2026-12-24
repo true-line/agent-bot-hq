@@ -4,12 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { desktopUids, homebrewPackage, plist, sessionPlist, uiPort, uiSettings, untilPackageRemoved } from '../core/service.mjs';
-import { clearHomebrewTraces, field, reason, setup, uninstall } from '../core/setup.mjs';
+import { clearHomebrewTraces, field, reason, setup, setupText, uninstall } from '../core/setup.mjs';
 
 const MACHINE = '/opt/homebrew/bin/managed-machine';
 const DAEMON = '/Library/LaunchDaemons/dev.qwts.agent-machine.plist';
 
-function mac({ present = [MACHINE], account = false, answer = 'remove', packaged = '/opt/homebrew/opt/agent-bot-hq', statusFailures = 0, env = {} } = {}) {
+function mac({ present = [MACHINE], account = false, answer = 'remove', packaged = '/opt/homebrew/opt/agent-bot-hq', statusFailures = 0, env = {}, desktop = null, allowed = [] } = {}) {
   const ran = [];
   return {
     ran,
@@ -20,6 +20,7 @@ function mac({ present = [MACHINE], account = false, answer = 'remove', packaged
     exists: (p) => present.includes(p),
     accountHome: () => (account ? '/var/agent-bot-hq' : null),
     homebrewPackage: () => packaged,
+    otherDesktop: () => desktop,
     clearHomebrewTraces: () => ran.push('clear Homebrew traces'),
     ask: async () => answer,
     exec(cmd, args) {
@@ -29,6 +30,7 @@ function mac({ present = [MACHINE], account = false, answer = 'remove', packaged
       if (line.includes('service install')) {
         return JSON.stringify({ label: 'l', account: '_agent-bot-hq', home: '/var/agent-bot-hq', code: '/c', node: '/n', pair: { command: 'managed-machine daemon pair --client agent-daemon' } });
       }
+      if (line.includes('ui accounts')) return JSON.stringify({ accounts: allowed });
       if (line.includes('machine status')) {
         if (statusFailures-- > 0) throw new Error('not yet');
         return '{"machine":{"state":"reported"}}';
@@ -58,6 +60,15 @@ test('setup again only restarts Machine and refreshes the service and the pairin
   assert.equal(m.ran.length, 4);
   assert.equal(m.ran[0], '/usr/bin/sudo /bin/launchctl kickstart -k system/dev.qwts.agent-machine');
   assert.match(m.ran[1], /service install/);
+});
+
+test('setup names the command that lets the desktop account in, and does not run it', async () => {
+  const m = mac({ desktop: 'user', allowed: ['other'] });
+  const result = await setup(m);
+  assert.equal(result.allow, 'user');
+  assert.match(setupText(result), /^  sudo agent-bot-hq ui allow user$/m);
+  assert.ok(!m.ran.some((line) => line.includes('ui allow')));
+  for (const done of [mac({ desktop: 'user', allowed: ['user'] }), mac()]) assert.doesNotMatch(setupText(await setup(done)), /ui allow/);
 });
 
 test('setup hands the web UI settings to the service through sudo', async () => {

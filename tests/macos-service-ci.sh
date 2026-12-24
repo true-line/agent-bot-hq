@@ -74,7 +74,7 @@ curl -fsS -o /dev/null -c "$JAR" "$LINK"
 [[ "$(curl -s -o /dev/null -w '%{http_code}' "$LINK")" == 403 ]]
 [[ "$(curl -s -o /dev/null -w '%{http_code}' "$UI/api/hq/packages")" == 401 ]]
 if ( cd / && sudo -u nobody /usr/bin/env -i HOME=/var/empty PATH=/usr/bin:/bin "$NODE" "$CODE/core/main.mjs" ui --json ) >"$RUNNER_TEMP/nobody" 2>&1; then cat "$RUNNER_TEMP/nobody"; exit 1; fi
-grep -q 'account that owns Homebrew' "$RUNNER_TEMP/nobody"
+grep -q 'sudo agent-bot-hq ui allow' "$RUNNER_TEMP/nobody"
 [[ -z "$(ls /private/tmp | grep agent-bot-hq-signin || true)" ]]
 
 CSRF="$(curl -fsS -b "$JAR" "$UI/api/web/session" | jq -r .csrf)"

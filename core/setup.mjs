@@ -3,7 +3,7 @@
 // terminal, without sudo: each step that needs root asks through sudo.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -32,6 +32,11 @@ const real = {
   accountHome: () => service.accountHome(),
   homebrewPackage: () => service.homebrewPackage(),
   clearHomebrewTraces: () => clearHomebrewTraces(),
+  // Who is signed in to the desktop, when it is not the caller.
+  otherDesktop() {
+    const name = execFileSync('/usr/bin/stat', ['-f', '%Su', '/dev/console'], { encoding: 'utf8' }).trim();
+    return [userInfo().username, 'root', '_windowserver', 'loginwindow'].includes(name) ? null : name;
+  },
   env: process.env,
   checkCaller() {
     if (process.platform !== 'darwin') throw new Error('this command is for macOS');
@@ -104,12 +109,14 @@ export async function setup(deps = real) {
   const installed = JSON.parse(deps.exec(SUDO, [...(settings.length ? ['/usr/bin/env', ...settings] : []), ...SELF, 'service', 'install', '--json']));
   deps.say('Pairing HQ with Machine');
   deps.exec(MACHINE, [...installed.pair.command.split(' ').slice(1), '--json']);
-  const status = [SUDO, ['-u', service.ACCOUNT, '/usr/bin/env', '-i', `HOME=${installed.home}`, 'PATH=/usr/bin:/bin',
-    installed.node, `${installed.code}/core/main.mjs`, 'machine', 'status', '--json']];
+  const asHq = (...args) => deps.exec(SUDO, ['-u', service.ACCOUNT, '/usr/bin/env', '-i', `HOME=${installed.home}`, 'PATH=/usr/bin:/bin',
+    installed.node, `${installed.code}/core/main.mjs`, ...args, '--json']);
   for (let left = 20; ; left--) {
     try {
-      const machine = field(deps.exec(...status), 'machine');
-      return { account: installed.account, label: installed.label, machine: machine.state };
+      const machine = field(asHq('machine', 'status'), 'machine');
+      const desktop = deps.otherDesktop();
+      const allow = desktop !== null && !field(asHq('ui', 'accounts'), 'accounts').includes(desktop) ? desktop : undefined;
+      return { account: installed.account, label: installed.label, machine: machine.state, ...(allow && { allow }) };
     } catch (e) {
       if (left === 0) throw new Error(`HQ is installed but Machine does not answer it: ${e.message}`);
       await deps.sleep(500);
@@ -123,7 +130,13 @@ export function setupText(result) {
   agent-bot-hq ui                    open HQ's web UI
   sudo -u ${result.account} -H agent-bot-hq connect
                                      connect this Mac to Harbor (optional)
+${result.allow ? `
+${result.allow} is signed in to the desktop and can't open the web UI yet. To allow it:
 
+  sudo agent-bot-hq ui allow ${result.allow}
+
+That lets ${result.allow} install and update packages and apps on this Mac.
+` : ''}
 To remove everything again: managed-machine uninstall --all`;
 }
 
