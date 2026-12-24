@@ -100,7 +100,9 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
     const { openLink, requestLink } = await import('./signin.mjs');
     const show = async (link) => {
       print(`HQ's local UI: ${link}\n(one-time link; it works once, from this Mac)`, { url: `http://127.0.0.1:${port}/`, sign_in_url: link });
-      if (!json && process.platform === 'darwin' && !argv.includes('--no-open')) await openLink(link, { run: execFileSync });
+      if (!json && process.platform === 'darwin' && !argv.includes('--no-open') && !await openLink(link, { run: execFileSync })) {
+        console.error('Could not open a browser from this terminal. Open the link above yourself.');
+      }
     };
     // The HQ service serves the UI when it runs; without it, serve it here.
     const link = await requestLink(port);

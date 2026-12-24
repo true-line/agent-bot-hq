@@ -1,7 +1,7 @@
 // HQ's local UI server: one-time sign-in, host and CSRF checks, and the
 // settings API over a fake Machine client.
 import assert from 'node:assert/strict';
-import { linkSync, readdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, readdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +9,7 @@ import test from 'node:test';
 import { keyFromSeed } from '../core/keys.mjs';
 import { MachineRefused } from '../core/machine.mjs';
 import { brewApply } from '../core/packages.mjs';
-import { createSignIn, PROOF_DIR, proofText, requestLink } from '../core/signin.mjs';
+import { createSignIn, openLink, PROOF_DIR, proofText, requestLink } from '../core/signin.mjs';
 import { startUi } from '../core/ui.mjs';
 
 const catalogKey = keyFromSeed(Buffer.alloc(32, 7));
@@ -350,4 +350,12 @@ test('nothing listening means no service, and no proof file is left behind', asy
   await ui.close();
   assert.equal(await requestLink(port), null);
   assert.deepEqual(readdirSync(PROOF_DIR).filter((f) => f.startsWith('agent-bot-hq-signin-')), []);
+});
+
+test('a browser that cannot open the link is reported, and its page is removed', async () => {
+  const pages = [];
+  const link = 'http://127.0.0.1:8093/auth?token=x';
+  assert.equal(await openLink(link, { waitMs: 0, run: (cmd, [page]) => { pages.push(page); throw new Error('-5000'); } }), false);
+  assert.equal(await openLink(link, { waitMs: 0, run: (cmd, [page]) => { pages.push(page); } }), true);
+  assert.deepEqual(pages.map((p) => existsSync(p)), [false, false]);
 });

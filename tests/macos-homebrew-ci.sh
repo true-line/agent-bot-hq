@@ -12,6 +12,7 @@ set -euo pipefail
 umask 022
 [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && $# == 1 ]] || { echo 'expected a disposable runner and a Machine checkout, or "published"' >&2; exit 1; }
 MACHINE_SRC=$1
+[[ "$MACHINE_SRC" == published ]] || MACHINE_SRC="$(cd "$MACHINE_SRC" && pwd)"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 P=/opt/homebrew
 TAP=true-line/agent-bot-machine
@@ -84,14 +85,14 @@ if [[ "$MACHINE_SRC" == published ]]; then
   brew install "$TAP/agent-bot-hq"
 else
   brew tap "$TAP" "file://$WORK/tap"
-  brew install "$TAP/managed-machine" "$TAP/agent-bot-hq"
+  brew install "$TAP/agent-bot-hq" # setup installs Machine
 fi
-brew list --versions managed-machine agent-bot-hq
 brew test "$TAP/agent-bot-hq"
 
 step 'One command starts and pairs both services'
 "$HQ" setup --json | tee "$WORK/setup.json"
 jq -e '.machine == "reported"' "$WORK/setup.json"
+brew list --versions managed-machine agent-bot-hq
 [[ "$("$HQ" service status --json | jq -r .state)" == running ]] || fail 'HQ is not running'
 
 step 'HQ installs a package through Machine'
@@ -123,6 +124,11 @@ curl -s -o /dev/null http://127.0.0.1:8100/ || fail 'the web UI is not on the sa
 # HQ 0.1.0 needs to be told the port; without it, ui serves the UI itself and waits.
 if [[ "$MACHINE_SRC" == published ]]; then port=(--port 8100); else port=(); fi
 "$HQ" ui ${port[@]+"${port[@]}"} --json | jq -e '.url == "http://127.0.0.1:8100/"'
+if [[ "$(stat -f %u /dev/console)" != "$(id -u)" ]]; then
+  step 'The link stays usable when this account cannot open a browser on the desktop'
+  "$HQ" ui ${port[@]+"${port[@]}"} > "$WORK/ui" 2>&1 || { cat "$WORK/ui"; fail 'ui quit because no browser opened'; }
+  grep -q 'http://127.0.0.1:8100/auth?token=' "$WORK/ui" && grep 'Could not open a browser' "$WORK/ui"
+fi
 
 step 'Removing HQ alone leaves nothing of HQ, and Machine running'
 if echo no | "$HQ" uninstall; then fail 'removed HQ without agreement'; fi
