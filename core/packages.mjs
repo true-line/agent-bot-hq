@@ -20,37 +20,40 @@ function itemFor(action, name, kind) {
   return action === 'upgrade' ? brewItem(upgradeName(name), ['upgrade']) : brewItem(name);
 }
 
-// Ask Machine to install or upgrade one formula or cask. A name to install
-// that is no formula is tried as an app; planning changes nothing, so it can
-// be asked twice. onKind is told when that happens. onApply runs just before
-// the request that changes the Mac is sent.
+// Ask Machine to install or upgrade one formula or cask. Machine reads
+// Homebrew only when it applies a plan, and a name that Homebrew doesn't have
+// changes nothing, so a name to install that is no formula is then tried as an
+// app. onKind is told when that happens. onApply runs just before each request
+// that can change the Mac is sent.
 export async function brewApply({ machine, catalogKey, formula, kind = 'formula', action = 'install', onKind = () => {}, onApply = () => {} }) {
-  let item = itemFor(action, formula, kind);
-  const planned = async () => {
+  const apply = async (item) => {
     await machine.deliverCatalog(catalogDelivery([item], catalogKey));
-    return machine.plan(item.name, 'global', item.options[0]);
+    const plan = await machine.plan(item.name, 'global', item.options[0]);
+    onApply();
+    const state = await machine.apply(plan);
+    return { ...(item.cask ? { cask: item.cask } : { formula: item.formula }), plan, state };
   };
-  let plan;
   try {
-    plan = await planned();
+    return await apply(itemFor(action, formula, kind));
   } catch (e) {
-    if (action !== 'install' || kind !== 'formula' || !validCask(formula) || !refusedFor(e, /No available formula/)) throw e;
-    item = caskItem(formula, action);
-    try {
-      plan = await planned();
-    } catch (e2) {
-      if (refusedFor(e2, /No Cask with this name|is unavailable/)) throw new Error(`Homebrew has no package or app named ${formula}`);
-      if (!refusedFor(e2, /refusing cask /)) throw e2;
-      onKind('cask');
-      throw new Error(`${formula} is an app that HQ can't install: ${shortReason(e2.reason)}. To install it yourself, run this in the account that owns Homebrew: brew install --cask ${formula}`);
-    }
-    onKind('cask');
+    const missing = refusedFor(e, /No available formula/) && e.reason.includes(`"${formula}"`);
+    if (action !== 'install' || kind !== 'formula' || !missing || !validCask(formula)) throw e;
   }
-  onApply();
-  const state = await machine.apply(plan);
-  return { ...(item.cask ? { cask: item.cask } : { formula: item.formula }), plan, state };
+  try {
+    onKind('cask');
+    return await apply(caskItem(formula, action));
+  } catch (e) {
+    if (refusedFor(e, /No Cask with this name|is unavailable/)) {
+      onKind('formula');
+      throw noChange(`Homebrew has no package or app named ${formula}`);
+    }
+    if (!refusedFor(e, /refusing cask /)) throw e;
+    throw noChange(`${formula} is an app that HQ can't install: ${shortReason(e.reason)}. To install it yourself, run this in the account that owns Homebrew: brew install --cask ${formula}`);
+  }
 }
 
+// An error for a change that certainly did not happen.
+const noChange = (message) => Object.assign(new Error(message), { noChange: true });
 const refusedFor = (e, pattern) => e instanceof MachineRefused && pattern.test(e.reason);
 
 // Homebrew's own words when Machine passed them on, without the layers around
@@ -83,11 +86,11 @@ export function createJobs({ getMachine, getCatalogKey, now = Date.now }) {
         sent = true;
         await machine.packages({ refresh: true });
       } else {
-        await brewApply({ machine, catalogKey: getCatalogKey(), formula: job.name, kind: job.kind, action: job.action, onKind: (kind) => { job.kind = kind; }, onApply: () => { sent = true; } });
+        await brewApply({ machine, catalogKey: getCatalogKey(), formula: job.name, kind: job.kind, action: job.action, onKind: (kind) => { job.kind = kind; sent = false; }, onApply: () => { sent = true; } });
       }
       job.state = 'done';
     } catch (e) {
-      job.state = sent && !(e instanceof MachineRefused) ? 'unknown' : 'failed';
+      job.state = sent && !(e instanceof MachineRefused || e.noChange) ? 'unknown' : 'failed';
       job.detail = e instanceof MachineRefused ? shortReason(e.reason) : e.message;
       if (e instanceof MachineRefused) job.diagnostic = e.diagnostic;
     }

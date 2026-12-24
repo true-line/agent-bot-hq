@@ -129,7 +129,7 @@ if [[ "$MACHINE_SRC" != published ]]; then
   before="$(stat -f '%i' "/Applications/$app/Contents/Info.plist")"
   installed() { as_hq brew list --json | jq -c --arg n "$cask" '.packages[] | select(.name == $n and .kind == "cask")'; }
   installed | tee /dev/stderr | jq -e '.version == "0.0.1" and .outdated and .upgradable'
-  as_hq brew upgrade --cask "$cask" --json | jq -e '.state == "applied"'
+  as_hq brew upgrade --cask "$cask" --json | tee /dev/stderr | jq -e '.state == "applied"'
   installed | jq -e --arg v "$new" '.version == $v and (.outdated | not)'
   [[ "$(stat -f '%i' "/Applications/$app/Contents/Info.plist")" != "$before" ]] || fail 'the app was not replaced'
 
@@ -144,7 +144,7 @@ if [[ "$MACHINE_SRC" != published ]]; then
   brew uninstall --cask "$cask"
 
   step 'HQ installs an app by its name'
-  as_hq brew install "$cask" --json | jq -e --arg c "$cask" '.state == "applied" and .cask == $c'
+  as_hq brew install "$cask" --json | tee /dev/stderr | jq -e --arg c "$cask" '.state == "applied" and .cask == $c'
   codesign --verify --deep "/Applications/$app"
   installed | jq -e '.outdated | not'
   brew uninstall --cask "$cask"
@@ -164,7 +164,7 @@ if [[ "$MACHINE_SRC" != published ]]; then
   brew install --cask "$cask"
   make_old
   installed | tee /dev/stderr | jq -e '.outdated and .upgradable'
-  as_hq brew upgrade --cask "$cask" --json | jq -e '.state == "applied"'
+  as_hq brew upgrade --cask "$cask" --json | tee /dev/stderr | jq -e '.state == "applied"'
   installed | jq -e --arg v "$new" '.version == $v and (.outdated | not)'
   find "$P/bin" -type l -lname "$room/$new/*" | grep -q . || fail 'the tool is not linked'
   brew uninstall --cask "$cask"

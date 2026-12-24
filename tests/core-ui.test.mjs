@@ -28,15 +28,18 @@ function fakeMachine() {
     async deliverCatalog(d) { calls.push(['catalog', JSON.parse(Buffer.from(d.envelope.catalog, 'base64')).items]); },
     async plan(name, target, option) {
       calls.push(['plan', name, target, option]);
-      const [item] = calls.findLast((c) => c[0] === 'catalog')[1];
-      const refuse = (why) => { throw new MachineRefused('plan', 'MM_DAEMON_PLAN_FAILED', why); };
-      if (item.formula && ['discord', 'perplexity', 'nosuch'].includes(name)) refuse(`Error: No available formula with the name "${name}".`);
-      if (item.cask === 'perplexity') refuse('the cask failed the trust policy: refusing cask perplexity: Homebrew has no checksum for its download');
-      if (item.cask === 'nosuch') refuse("Error: Cask 'nosuch' is unavailable: No Cask with this name exists.");
       return `plan-${name}`;
     },
     async apply(plan) {
       calls.push(['apply', plan]);
+      // Machine asks Homebrew about the package here, not when it plans.
+      const [item] = calls.findLast((c) => c[0] === 'catalog')[1];
+      const refuse = (why) => { throw new MachineRefused('apply', 'MM_DAEMON_PLAN_FAILED', `saved plan was not applied: ${why}`); };
+      if (item.formula && ['discord', 'perplexity', 'nosuch', 'lostapp'].includes(item.name)) refuse(`brew info ${item.name} exited 1: Error: No available formula with the name "${item.name}". Did you mean discount?`);
+      if (item.formula === 'needy') refuse('brew install exited 1: Error: No available formula with the name "dep".');
+      if (item.cask === 'perplexity') refuse('the cask failed the trust policy: refusing cask perplexity: its download has no pinned sha256');
+      if (item.cask === 'nosuch') refuse("Error: Cask 'nosuch' is unavailable: No Cask with this name exists.");
+      if (plan === 'plan-lostapp') throw new Error('Machine closed the channel without a reply');
       if (plan === 'plan-refused') throw new MachineRefused('apply', 'MM_DAEMON_PLAN_FAILED', 'saved plan was not applied: Error: no such formula');
       if (plan === 'plan-lost') throw new Error('Machine closed the channel without a reply');
       return 'applied';
@@ -264,18 +267,19 @@ test('an app is upgraded by its cask name, apart from a formula of the same name
 test('a name to install that is no formula is tried as an app', async (t) => {
   const { ui, port, cookie, csrf, machine } = await signedIn(t);
   const headers = { Cookie: cookie, 'X-CSRF-Token': csrf, Origin: `http://127.0.0.1:${port}` };
-  for (const name of ['discord', 'perplexity', 'nosuch']) {
+  for (const name of ['discord', 'perplexity', 'nosuch', 'lostapp', 'needy']) {
     assert.equal((await call(port, '/api/hq/jobs', { method: 'POST', headers, body: { action: 'install', name } })).status, 202);
   }
   await ui.jobs.settled();
-  const [nosuch, perplexity, discord] = ui.jobs.list();
+  const [needy, lostapp, nosuch, perplexity, discord] = ui.jobs.list();
   assert.deepEqual([discord.state, discord.kind], ['done', 'cask']);
   assert.deepEqual([perplexity.state, perplexity.kind], ['failed', 'cask']);
-  assert.match(perplexity.detail, /^perplexity is an app that HQ can't install: Homebrew has no checksum for its download\. .*brew install --cask perplexity$/);
+  assert.match(perplexity.detail, /^perplexity is an app that HQ can't install: its download has no pinned sha256\. .*brew install --cask perplexity$/);
   assert.deepEqual([nosuch.state, nosuch.detail], ['failed', 'Homebrew has no package or app named nosuch']);
+  assert.deepEqual([lostapp.state, lostapp.kind], ['unknown', 'cask']);
+  assert.deepEqual([needy.state, needy.kind], ['failed', 'formula']); // a missing dependency is not a missing name
   assert.deepEqual(machine.calls.filter((c) => c[0] === 'catalog')[1][1],
     [{ name: 'discord', options: ['install'], targets: ['global'], provider: 'brew', cask: 'discord' }]);
-  assert.equal(machine.calls.filter((c) => c[0] === 'apply').length, 1);
 });
 
 test('the same package is not queued twice', async (t) => {
