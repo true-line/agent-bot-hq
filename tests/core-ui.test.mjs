@@ -38,8 +38,11 @@ function fakeMachine() {
       // Machine asks Homebrew about the package here, not when it plans.
       const [item] = calls.findLast((c) => c[0] === 'catalog')[1];
       const refuse = (why) => { throw new MachineRefused('apply', 'MM_DAEMON_PLAN_FAILED', `saved plan was not applied: ${why}`); };
-      if (item.formula && ['discord', 'perplexity', 'nosuch', 'lostapp'].includes(item.name)) refuse(`brew info ${item.name} exited 1: Error: No available formula with the name "${item.name}". Did you mean discount?`);
+      if (item.formula && ['discord', 'perplexity', 'nosuch', 'lostapp', 'slack'].includes(item.name)) refuse(`brew info ${item.name} exited 1: Error: No available formula with the name "${item.name}". Did you mean discount?`);
       if (item.formula === 'needy') refuse('brew install exited 1: Error: No available formula with the name "dep".');
+      if (item.formula === 'figlet') refuse('unsupported by the brew provider: an admin of this Mac blocked figlet');
+      if (item.formula === 'jp2a') refuse('jp2a depends on webp: unsupported by the brew provider: an admin of this Mac blocked webp');
+      if (item.cask === 'slack') refuse('unsupported by the brew provider: an admin of this Mac blocked slack');
       if (item.cask === 'perplexity') refuse('the cask failed the trust policy: refusing cask perplexity: its download has no pinned sha256');
       if (item.cask === 'nosuch') refuse("Error: Cask 'nosuch' is unavailable: No Cask with this name exists.");
       if (plan === 'plan-lostapp') throw new Error('Machine closed the channel without a reply');
@@ -283,6 +286,18 @@ test('a name to install that is no formula is tried as an app', async (t) => {
   assert.deepEqual([needy.state, needy.kind], ['failed', 'formula']); // a missing dependency is not a missing name
   assert.deepEqual(machine.calls.filter((c) => c[0] === 'catalog')[1][1],
     [{ name: 'discord', options: ['install'], targets: ['global'], provider: 'brew', cask: 'discord' }]);
+});
+
+test('a job says when an admin blocked the package or app', async (t) => {
+  const { ui, port, cookie, csrf } = await signedIn(t);
+  const headers = { Cookie: cookie, 'X-CSRF-Token': csrf, Origin: `http://127.0.0.1:${port}` };
+  for (const name of ['slack', 'figlet', 'jp2a']) await call(port, '/api/hq/jobs', { method: 'POST', headers, body: { action: 'install', name } });
+  await ui.jobs.settled();
+  assert.deepEqual(ui.jobs.list().map((j) => [j.state, j.detail]).reverse(), [
+    ['failed', 'An admin of this Mac blocked slack'],
+    ['failed', 'An admin of this Mac blocked figlet'],
+    ['failed', 'jp2a needs webp, which an admin of this Mac blocked'],
+  ]);
 });
 
 test('automatic updates take closed apps only, and try an open one again', async () => {

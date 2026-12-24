@@ -37,7 +37,7 @@ export async function brewApply({ machine, catalogKey, formula, kind = 'formula'
     return await apply(unlessOpen ? caskItem(formula, 'upgrade_closed') : itemFor(action, formula, kind));
   } catch (e) {
     const missing = refusedFor(e, /No available formula/) && e.reason.includes(`"${formula}"`);
-    if (action !== 'install' || kind !== 'formula' || !missing || !validCask(formula)) throw e;
+    if (action !== 'install' || kind !== 'formula' || !missing || !validCask(formula)) throw blocked(e, formula) ?? e;
   }
   try {
     onKind('cask');
@@ -47,7 +47,7 @@ export async function brewApply({ machine, catalogKey, formula, kind = 'formula'
       onKind('formula');
       throw noChange(`Homebrew has no package or app named ${formula}`);
     }
-    if (!refusedFor(e, /refusing cask /)) throw e;
+    if (!refusedFor(e, /refusing cask /)) throw blocked(e, formula) ?? e;
     throw noChange(`${formula} is an app that HQ can't install: ${shortReason(e.reason)}. To install it yourself, run this in the account that owns Homebrew: brew install --cask ${formula}`);
   }
 }
@@ -55,6 +55,13 @@ export async function brewApply({ machine, catalogKey, formula, kind = 'formula'
 // An error for a change that certainly did not happen.
 const noChange = (message) => Object.assign(new Error(message), { noChange: true });
 const refusedFor = (e, pattern) => e instanceof MachineRefused && pattern.test(e.reason);
+
+// The error for a name on the block list that an admin keeps in Machine.
+function blocked(e, name) {
+  const [, by] = (e instanceof MachineRefused && e.reason.match(/an admin of this Mac blocked (\S+)/)) || [];
+  if (!by) return null;
+  return noChange(e.reason.includes(' depends on ') ? `${name} needs ${by}, which an admin of this Mac blocked` : `An admin of this Mac blocked ${name}`);
+}
 
 // Homebrew's own words when Machine passed them on, without the layers around
 // them; the diagnostic is kept beside it.

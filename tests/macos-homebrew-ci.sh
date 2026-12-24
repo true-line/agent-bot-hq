@@ -235,6 +235,34 @@ if [[ "$MACHINE_SRC" != published ]]; then
   if said="$(as_hq brew install agent-bot-no-such-name 2>&1)"; then fail 'a missing name was installed'; fi
   grep -F 'no package or app named agent-bot-no-such-name' <<< "$said" || fail "unclear: $said"
 
+  step 'A package or app that an admin blocked is not installed'
+  refused() { # NAME WORDS
+    if said="$(as_hq brew install "$1" 2>&1)"; then fail "$1 was installed"; fi
+    grep -F "$2" <<< "$said" || fail "unclear: $said"
+  }
+  if (cd / && sudo -u _agent-bot-hq -H "$MM" daemon block figlet); then fail 'the account HQ runs in changed the list'; fi
+  "$MM" daemon block "$cask"
+  "$MM" daemon block figlet
+  refused "$cask" "An admin of this Mac blocked $cask"
+  refused "homebrew/core/figlet" 'An admin of this Mac blocked'
+  [[ ! -e "/Applications/$app" && ! -e "$P/Cellar/figlet" ]] || fail 'something was installed'
+  "$MM" daemon unblock figlet
+  as_hq brew install figlet
+  brew uninstall figlet
+  dep=''
+  for formula in jp2a w3m lynx aalib; do
+    dep="$(for d in $(brew deps --formula "$formula"); do [[ -e "$P/Cellar/$d" ]] || echo "$d"; done | sed -n 1p)"
+    [[ -z "$dep" || -e "$P/Cellar/$formula" ]] || break
+    dep=''
+  done
+  [[ -n "$dep" ]] || fail 'every formula in the list has its dependencies'
+  "$MM" daemon block "$dep"
+  refused "$formula" "$formula needs $dep, which an admin of this Mac blocked"
+  [[ ! -e "$P/Cellar/$formula" ]] || fail 'something was installed'
+  "$MM" daemon unblock "$dep"
+  "$MM" daemon unblock "$cask"
+  "$MM" daemon blocked | tee /dev/stderr | grep -F 'No package is blocked'
+
   step 'A profile turns off the updater of an app that HQ keeps up to date'
   id=''
   for cask in rectangle iina vlc; do
