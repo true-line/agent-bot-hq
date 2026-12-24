@@ -13,7 +13,7 @@ import { createServer } from 'node:http';
 import { hostname, platform } from 'node:os';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { validFormula } from './catalog.mjs';
+import { validCask, validFormula } from './catalog.mjs';
 import { loadKey } from './keys.mjs';
 import { channelDir, createMachineClient, MachineRefused } from './machine.mjs';
 import { createJobs } from './packages.mjs';
@@ -179,10 +179,12 @@ export async function startUi({ home, env = process.env, port = 8093, machine, c
       if (url.pathname === '/api/hq/jobs' && req.method === 'GET') return send(res, 200, { jobs: jobs.list() });
       if (url.pathname === '/api/hq/jobs' && req.method === 'POST') {
         const b = await readJson(req);
-        if (!['install', 'upgrade', 'refresh'].includes(b?.action) || (b.action !== 'refresh' && !validFormula(b?.name))) {
-          return send(res, 400, { error: 'invalid', detail: 'action is install, upgrade or refresh, and name is a Homebrew formula' });
+        const kind = b?.kind ?? 'formula';
+        const named = kind === 'cask' ? b?.action === 'upgrade' && validCask(b.name) : kind === 'formula' && validFormula(b?.name);
+        if (!['install', 'upgrade', 'refresh'].includes(b?.action) || (b.action !== 'refresh' && !named)) {
+          return send(res, 400, { error: 'invalid', detail: 'action is install, upgrade or refresh, and name is a Homebrew formula, or an app (kind cask) to upgrade' });
         }
-        return send(res, 202, { job: jobs.start(b.action, b.action === 'refresh' ? '' : b.name) });
+        return send(res, 202, { job: b.action === 'refresh' ? jobs.start('refresh') : jobs.start(b.action, b.name, kind) });
       }
       if (url.pathname === '/api/hq/settings/relaunch' && req.method === 'POST') {
         const b = await readJson(req);
