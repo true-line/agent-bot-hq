@@ -144,5 +144,6 @@ step 'Uninstall removes the job and code, keeps the account and keys'
 sudo "$NODE_BIN" "$ROOT/core/main.mjs" service uninstall --json
 ! sudo launchctl print "system/$LABEL" >/dev/null 2>&1
 [[ ! -e "$CODE" && ! -e "/Library/LaunchDaemons/$LABEL.plist" ]]
+[[ ! -e /Library/LaunchAgents/ai.true-line.agent-bot-hq-session.plist && ! -e /var/agent-bot-hq-session ]]
 sudo test -f "$HOME_DIR/.agent-bot-hq/channel.key"
 echo 'PASS'

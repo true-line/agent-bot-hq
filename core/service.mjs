@@ -16,6 +16,12 @@ import { fileURLToPath } from 'node:url';
 export const LABEL = 'ai.true-line.agent-bot-hq-core';
 export const ACCOUNT = '_agent-bot-hq';
 export const PLIST = `/Library/LaunchDaemons/${LABEL}.plist`;
+// The login helper: launchd starts it in every desktop login, where it reads
+// and changes that account's settings for HQ. It reaches the service through
+// a socket in a folder only root and HQ's account can write.
+export const SESSION_LABEL = 'ai.true-line.agent-bot-hq-session';
+export const SESSION_PLIST = `/Library/LaunchAgents/${SESSION_LABEL}.plist`;
+export const SESSION_DIR = '/var/agent-bot-hq-session';
 export const CODE_DIR = '/Library/Application Support/agent-bot-hq';
 // What Machine gives the account it creates; removal checks all of it.
 const ACCOUNT_HOME = '/var/agent-bot-hq';
@@ -48,28 +54,47 @@ export async function untilPackageRemoved(path, { signal, every = 30_000, exists
   }
 }
 
-export function plist({ node, codeDir = CODE_DIR, home, env = {}, packagePath = null }) {
-  const args = [node, join(codeDir, 'core', 'main.mjs'), 'run'];
-  const vars = { HOME: home, PATH: '/usr/bin:/bin:/usr/sbin:/sbin', ...(packagePath && { AGENT_BOT_HQ_PACKAGE: packagePath }), ...env };
-  const keepAlive = packagePath ? `<dict><key>PathState</key><dict><key>${xml(packagePath)}</key><true/></dict></dict>` : '<true/>';
-  return `<?xml version="1.0" encoding="UTF-8"?>
+const keepAlive = (packagePath) => (packagePath ? `<dict><key>PathState</key><dict><key>${xml(packagePath)}</key><true/></dict></dict>` : '<true/>');
+const dict = (vars) => `<dict>
+${Object.entries(vars).map(([k, v]) => `    <key>${xml(k)}</key><string>${xml(v)}</string>`).join('\n')}
+  </dict>`;
+const array = (args) => `<array>
+${args.map((a) => `    <string>${xml(a)}</string>`).join('\n')}
+  </array>`;
+const HEAD = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>${LABEL}</string>
+`;
+
+export function sessionPlist({ node, codeDir = CODE_DIR, packagePath = null }) {
+  return `${HEAD}  <key>Label</key><string>${SESSION_LABEL}</string>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+  <key>ProgramArguments</key>
+  ${array([node, join(codeDir, 'core', 'main.mjs'), 'session'])}
+  <key>EnvironmentVariables</key>
+  ${dict({ AGENT_BOT_HQ_SESSION_DIR: SESSION_DIR, ...(packagePath && { AGENT_BOT_HQ_PACKAGE: packagePath }) })}
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key>${keepAlive(packagePath)}
+  <key>ThrottleInterval</key><integer>30</integer>
+</dict>
+</plist>
+`;
+}
+
+export function plist({ node, codeDir = CODE_DIR, home, env = {}, packagePath = null }) {
+  const args = [node, join(codeDir, 'core', 'main.mjs'), 'run'];
+  const vars = { HOME: home, PATH: '/usr/bin:/bin:/usr/sbin:/sbin', ...(packagePath && { AGENT_BOT_HQ_PACKAGE: packagePath }), ...env };
+  return `${HEAD}  <key>Label</key><string>${LABEL}</string>
   <key>UserName</key><string>${ACCOUNT}</string>
   <key>GroupName</key><string>${ACCOUNT}</string>
   <key>ProgramArguments</key>
-  <array>
-${args.map((a) => `    <string>${xml(a)}</string>`).join('\n')}
-  </array>
+  ${array(args)}
   <key>EnvironmentVariables</key>
-  <dict>
-${Object.entries(vars).map(([k, v]) => `    <key>${xml(k)}</key><string>${xml(v)}</string>`).join('\n')}
-  </dict>
+  ${dict(vars)}
   <key>WorkingDirectory</key><string>${xml(home)}</string>
   <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key>${keepAlive}
+  <key>KeepAlive</key>${keepAlive(packagePath)}
   <key>ThrottleInterval</key><integer>30</integer>
   <key>StandardOutPath</key><string>${xml(join(home, 'hq.log'))}</string>
   <key>StandardErrorPath</key><string>${xml(join(home, 'hq.log'))}</string>
@@ -149,7 +174,33 @@ function savedEnv() {
   } catch { return {}; }
 }
 
-export function install({ codeDir = CODE_DIR, env = uiSettings(process.env, savedEnv()) } = {}) {
+// The accounts signed in to the desktop now. Fast user switching allows more
+// than one.
+export function desktopUids(exec = execFileSync) {
+  const out = exec('/usr/bin/dscl', ['.', '-list', '/Users', 'UniqueID'], { encoding: 'utf8' });
+  return [...out.matchAll(/^\S+\s+(\d+)$/gm)].map((m) => m[1]).filter((uid) => Number(uid) >= 500 && quiet('/bin/launchctl', ['print', `gui/${uid}`], exec) === 0);
+}
+
+async function stopSessions() {
+  for (const uid of desktopUids()) {
+    const job = `gui/${uid}/${SESSION_LABEL}`;
+    quiet('/bin/launchctl', ['bootout', job]);
+    // bootout can return before launchd has finished stopping the job.
+    for (let i = 0; quiet('/bin/launchctl', ['print', job]) === 0; i++) {
+      if (i === 100) throw new Error(`launchd still has ${job}`);
+      await sleep(100);
+    }
+  }
+}
+
+function writeRootPlist(path, text) {
+  writeFileSync(path, text, { mode: 0o644 });
+  // writeFileSync keeps an existing file's mode; set it on a reinstall too.
+  execFileSync('/usr/sbin/chown', ['root:wheel', path]);
+  chmodSync(path, 0o644);
+}
+
+export async function install({ codeDir = CODE_DIR, env = uiSettings(process.env, savedEnv()) } = {}) {
   requireRoot();
   const home = accountHome();
   if (!home) {
@@ -165,30 +216,39 @@ export function install({ codeDir = CODE_DIR, env = uiSettings(process.env, save
   } catch {
     throw new Error(`${ACCOUNT} cannot run ${node}. Install Node with Homebrew (brew install node) and run this with that node`);
   }
+  await stopSessions();
   try { execFileSync('/bin/launchctl', ['bootout', `system/${LABEL}`], { stdio: 'ignore' }); } catch { /* not loaded */ }
   copyCode(codeDir);
   // HQ makes its channel key in its own home, as its own account.
   const pair = JSON.parse(asAccount(home, node, codeDir, ['pair', '--json']));
-  writeFileSync(PLIST, plist({ node, codeDir, home, env, packagePath: homebrewPackage() }), { mode: 0o644 });
-  // writeFileSync keeps an existing file's mode; set it on a reinstall too.
-  execFileSync('/usr/sbin/chown', ['root:wheel', PLIST]);
-  chmodSync(PLIST, 0o644);
+  const packagePath = homebrewPackage();
+  rmSync(SESSION_DIR, { recursive: true, force: true });
+  mkdirSync(SESSION_DIR);
+  chmodSync(SESSION_DIR, 0o755);
+  execFileSync('/usr/sbin/chown', [`${ACCOUNT}:${ACCOUNT}`, SESSION_DIR]);
+  writeRootPlist(PLIST, plist({ node, codeDir, home, env: { ...env, AGENT_BOT_HQ_SESSION_DIR: SESSION_DIR }, packagePath }));
+  writeRootPlist(SESSION_PLIST, sessionPlist({ node, codeDir, packagePath }));
   execFileSync('/bin/launchctl', ['bootstrap', 'system', PLIST]);
+  // Accounts that sign in later get the helper from launchd.
+  for (const uid of desktopUids()) execFileSync('/bin/launchctl', ['bootstrap', `gui/${uid}`, SESSION_PLIST]);
   return { label: LABEL, account: ACCOUNT, home, code: codeDir, node, plist: PLIST, pair };
 }
 
-export function uninstall({ codeDir = CODE_DIR } = {}) {
+export async function uninstall({ codeDir = CODE_DIR } = {}) {
   requireRoot();
+  await stopSessions();
+  rmSync(SESSION_PLIST, { force: true });
   try { execFileSync('/bin/launchctl', ['bootout', `system/${LABEL}`], { stdio: 'ignore' }); } catch { /* not loaded */ }
   rmSync(PLIST, { force: true });
   rmSync(codeDir, { recursive: true, force: true });
+  rmSync(SESSION_DIR, { recursive: true, force: true });
   // The account and HQ's keys stay: Machine created the account, and the
   // keys are what Machine and Harbor know this HQ by.
-  return { label: LABEL, removed: [PLIST, codeDir] };
+  return { label: LABEL, removed: [PLIST, SESSION_PLIST, SESSION_DIR, codeDir] };
 }
 
-const quiet = (cmd, args) => {
-  try { execFileSync(cmd, args, { stdio: 'ignore' }); return 0; } catch (e) { return e.status ?? -1; }
+const quiet = (cmd, args, exec = execFileSync) => {
+  try { exec(cmd, args, { stdio: 'ignore' }); return 0; } catch (e) { return e.status ?? -1; }
 };
 
 function accountAttr(record, name) {
@@ -211,7 +271,7 @@ function deleteRecord(record) {
 // code, and the _agent-bot-hq account with its home, keys and log. The
 // account goes only while it still looks like the one Machine creates.
 export async function purge() {
-  uninstall();
+  await uninstall();
   const user = `/Users/${ACCOUNT}`;
   const uid = accountAttr(user, 'UniqueID');
   if (uid !== null) {
@@ -236,7 +296,7 @@ export async function purge() {
   }
   if (accountAttr(`/Groups/${ACCOUNT}`, 'RealName') === ACCOUNT_ROLE) deleteRecord(`/Groups/${ACCOUNT}`);
   rmSync(ACCOUNT_HOME, { recursive: true, force: true });
-  return { label: LABEL, removed: [PLIST, CODE_DIR, ACCOUNT, ACCOUNT_HOME] };
+  return { label: LABEL, removed: [PLIST, SESSION_PLIST, SESSION_DIR, CODE_DIR, ACCOUNT, ACCOUNT_HOME] };
 }
 
 export function status() {

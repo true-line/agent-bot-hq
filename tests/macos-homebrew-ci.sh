@@ -159,16 +159,42 @@ if [[ "$(stat -f %u /dev/console)" != "$(id -u)" ]]; then
   step 'The link stays usable when this account cannot open a browser on the desktop'
   "$HQ" ui ${port[@]+"${port[@]}"} > "$WORK/ui" 2>&1 || { cat "$WORK/ui"; fail 'ui quit because no browser opened'; }
   grep -q 'http://127.0.0.1:8100/auth?token=' "$WORK/ui" && grep 'Could not open a browser' "$WORK/ui"
-  if [[ "$MACHINE_SRC" != published ]]; then
-    step 'Settings of another account than the one on the desktop are refused'
-    curl -fsS -o /dev/null -c "$WORK/cookies" "$(grep -oE 'http://127.0.0.1:8100/auth[?]token=[A-Za-z0-9_-]+' "$WORK/ui")"
-    curl -sS -b "$WORK/cookies" 'http://127.0.0.1:8100/api/hq/settings/defaults?domain=com.apple.dock&key=autohide' | jq -e '.error == "other_account"'
-  fi
 fi
+if [[ "$MACHINE_SRC" != published ]]; then
+  step 'Settings change for the person at the desktop, through their login helper'
+  person="$(stat -f %Su /dev/console)" uid="$(stat -f %u /dev/console)"
+  helper="gui/$uid/ai.true-line.agent-bot-hq-session"
+  as_person() { (cd / && sudo launchctl asuser "$uid" sudo -H -u "$person" "$@"); }
+  sudo launchctl print "$helper" | grep -E 'state =|pid =' || fail "the helper is not in ${person}'s login"
+  UI=http://127.0.0.1:8100
+  curl -fsS -o /dev/null -c "$WORK/cookies" "$("$HQ" ui --json | jq -r .sign_in_url)"
+  csrf="$(curl -fsS -b "$WORK/cookies" "$UI/api/web/session" | jq -r .csrf)"
+  setting="$UI/api/hq/settings/defaults?domain=com.apple.dock&key=agent-bot-ci-probe"
+  post() { curl -fsS -b "$WORK/cookies" -H "Origin: $UI" -H "X-CSRF-Token: $csrf" -d "$2" "$UI/api/hq/settings/$1"; }
+  for _ in $(seq 30); do curl -fs -o /dev/null -b "$WORK/cookies" "$setting" && break; sleep 1; done
+  curl -sS -b "$WORK/cookies" "$setting" | jq -e '.exists == false'
+  post defaults '{"domain":"com.apple.dock","key":"agent-bot-ci-probe","type":"float","value":"0.25"}' | jq -e '.state == "written"'
+  [[ "$(as_person defaults read com.apple.dock agent-bot-ci-probe)" == 0.25 ]] || fail "${person}'s setting did not change"
+  old="$(pgrep -u "$uid" -x Dock)"
+  post relaunch '{"app":"Dock"}' | jq -e '.state == "relaunched"'
+  for _ in $(seq 30); do new="$(pgrep -u "$uid" -x Dock || true)"; [[ -n "$new" && "$new" != "$old" ]] && break; sleep 1; done
+  [[ -n "$new" && "$new" != "$old" ]] || fail "${person}'s Dock did not restart"
+  if [[ "$uid" != "$(id -u)" ]]; then
+    if defaults read com.apple.dock agent-bot-ci-probe 2>/dev/null; then fail 'the setting changed for the Homebrew owner too'; fi
+    step 'Without the helper, settings of another account are refused'
+    sudo launchctl bootout "$helper"
+    for _ in $(seq 30); do sudo launchctl print "$helper" >/dev/null 2>&1 || break; sleep 1; done
+    curl -sS -b "$WORK/cookies" "$setting" | jq -e '.error == "other_account"'
+    sudo launchctl bootstrap "gui/$uid" /Library/LaunchAgents/ai.true-line.agent-bot-hq-session.plist
+  fi
+  as_person defaults delete com.apple.dock agent-bot-ci-probe
+fi
+no_helper() { ! sudo launchctl print "gui/$(stat -f %u /dev/console)/ai.true-line.agent-bot-hq-session" >/dev/null 2>&1 || fail 'the login helper is still loaded'; }
 
 step 'Removing HQ alone leaves nothing of HQ, and Machine running'
 if echo no | "$HQ" uninstall; then fail 'removed HQ without agreement'; fi
 echo remove | "$HQ" uninstall
+no_helper
 # What is Machine's stays: its own names, its state directory, and the tap,
 # which holds HQ's formula too.
 not_machine() { grep -vE 'managed-machine|agent-machine|keyd|/\.local/state/agent-bot$|/Library/Taps/' || true; }
@@ -183,6 +209,7 @@ as_hq machine status --json | jq -e '.machine.state == "reported"'
 
 step 'Remove everything'
 echo remove | "$MM" uninstall --all
+no_helper
 ours > "$WORK/after"
 if comm -13 "$WORK/before" "$WORK/after" | grep .; then fail 'the removal left something behind'; fi
 # The installer asks Homebrew to trust the tap, which a file's name won't show.
