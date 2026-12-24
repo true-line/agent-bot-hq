@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { keyFromSeed } from '../core/keys.mjs';
 import { MachineRefused } from '../core/machine.mjs';
-import { brewApply } from '../core/packages.mjs';
+import { createAutoUpdate } from '../core/autoupdate.mjs';
+import { brewApply, createJobs } from '../core/packages.mjs';
 import { createSignIn, openLink, PROOF_DIR, proofText, requestLink } from '../core/signin.mjs';
 import { otherDesktop, startUi } from '../core/ui.mjs';
 
@@ -84,7 +85,7 @@ async function signedIn(t, opts = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'hq-ui-'));
   writeFileSync(join(dir, '_shell.html'), '<!doctype html><title>HQ</title>');
   writeFileSync(join(dir, 'app.js'), 'console.log(1)');
-  const ui = await startUi({ port: 0, machine, dir, catalogKey, ...opts });
+  const ui = await startUi({ port: 0, home: join(dir, 'home'), machine, dir, catalogKey, ...opts });
   t.after(() => ui.close());
   const port = Number(new URL(ui.url).port);
   const signIn = new URL(ui.newLink());
@@ -280,6 +281,76 @@ test('a name to install that is no formula is tried as an app', async (t) => {
   assert.deepEqual([needy.state, needy.kind], ['failed', 'formula']); // a missing dependency is not a missing name
   assert.deepEqual(machine.calls.filter((c) => c[0] === 'catalog')[1][1],
     [{ name: 'discord', options: ['install'], targets: ['global'], provider: 'brew', cask: 'discord' }]);
+});
+
+test('automatic updates take closed apps only, and try an open one again', async () => {
+  const HOUR = 60 * 60_000;
+  const home = mkdtempSync(join(tmpdir(), 'hq-auto-'));
+  let time = Date.parse('2026-01-01T00:00:00Z');
+  const now = () => time;
+  const cask = (name, over) => ({ name, kind: 'cask', latest: '2', outdated: true, upgradable: true, ...over });
+  let packages = [cask('closed'), cask('open'), cask('broken'), cask('theirs', { upgradable: false }), { ...cask('jq'), kind: 'formula' }];
+  const open = new Set(['open']);
+  const calls = [];
+  const machine = {
+    packages: async ({ refresh } = {}) => { if (refresh) calls.push('refresh'); return { packages }; },
+    deliverCatalog: async () => {},
+    plan: async (name, _target, option) => { calls.push(`${option} ${name}`); return name; },
+    async apply(name) {
+      if (open.has(name)) throw new MachineRefused('apply', 'MM', `saved plan was not applied: the app is open: ${name}`);
+      if (name === 'broken') throw new MachineRefused('apply', 'MM', 'brew fetch exited 1: Error: no network');
+      packages = packages.filter((p) => p.name !== name);
+      return 'applied';
+    },
+  };
+  const jobs = createJobs({ getMachine: () => machine, getCatalogKey: () => catalogKey, now });
+  const make = () => createAutoUpdate({ home, jobs, getMachine: () => machine, now });
+  const auto = make();
+  await auto.tick();
+  assert.deepEqual([calls, auto.status()], [[], { enabled: false }]);
+
+  auto.set(true);
+  await auto.tick();
+  assert.deepEqual(calls.splice(0), ['refresh', 'upgrade_closed closed', 'upgrade_closed open', 'upgrade_closed broken']);
+  assert.deepEqual(jobs.list().map((j) => [j.name, j.state]), [['broken', 'failed'], ['open', 'waiting'], ['closed', 'done'], ['', 'done']]);
+  assert.deepEqual(auto.status(), { enabled: true, checked: '2026-01-01T00:00:00.000Z' });
+  assert.equal(make().status().enabled, true); // kept across a restart
+
+  time += HOUR;
+  await auto.tick();
+  assert.deepEqual(calls.splice(0), ['upgrade_closed open']);
+  assert.equal(jobs.list().filter((j) => j.name === 'open').length, 1);
+  open.clear();
+  await auto.tick();
+  assert.deepEqual(calls.splice(0), ['upgrade_closed open']);
+  await auto.tick();
+  assert.deepEqual(calls, []);
+
+  time += 6 * HOUR; // the failed version waits a day
+  await auto.tick();
+  assert.deepEqual(calls.splice(0), ['refresh']);
+  time += 24 * HOUR;
+  await auto.tick();
+  assert.deepEqual(calls.splice(0), ['refresh', 'upgrade_closed broken']);
+  auto.set(false);
+  time += 24 * HOUR;
+  await auto.tick();
+  assert.deepEqual(calls, []);
+});
+
+test('the page switches automatic updates on and off', async (t) => {
+  const { ui, port, cookie, csrf, machine } = await signedIn(t);
+  const headers = { Cookie: cookie, 'X-CSRF-Token': csrf, Origin: `http://127.0.0.1:${port}` };
+  const get = async () => (await call(port, '/api/hq/auto-update', { headers })).json;
+  const post = (body, h = headers) => call(port, '/api/hq/auto-update', { method: 'POST', headers: h, body });
+  assert.deepEqual(await get(), { enabled: false });
+  assert.equal((await post({ enabled: true }, { Cookie: cookie })).status, 403);
+  assert.equal((await post({ enabled: 'yes' })).status, 400);
+  assert.equal(machine.calls.length, 0);
+  assert.equal((await post({ enabled: true })).json.enabled, true);
+  await ui.jobs.settled();
+  assert.deepEqual(machine.calls[0], ['packages', { refresh: true }]);
+  assert.equal((await post({ enabled: false })).json.enabled, false);
 });
 
 test('the same package is not queued twice', async (t) => {

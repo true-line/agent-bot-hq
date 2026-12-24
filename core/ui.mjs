@@ -13,8 +13,9 @@ import { createServer } from 'node:http';
 import { hostname, platform } from 'node:os';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createAutoUpdate, TICK_MS } from './autoupdate.mjs';
 import { validCask, validFormula } from './catalog.mjs';
-import { loadKey } from './keys.mjs';
+import { hqHome, loadKey } from './keys.mjs';
 import { channelDir, createMachineClient, MachineRefused } from './machine.mjs';
 import { createJobs } from './packages.mjs';
 import { desktopUid, HelperRefused, startSessions } from './session.mjs';
@@ -115,11 +116,12 @@ function serveStatic(res, dir, path) {
   send(res, 200, readFileSync(target), { 'Content-Type': TYPES[extname(target)] ?? 'application/octet-stream' });
 }
 
-export async function startUi({ home, env = process.env, port = 8093, machine, catalogKey, dir = uiDir(env), uids = () => allowedUids(channelDir(env)), elsewhere = () => otherDesktop(channelDir(env)), sessionDir = env.AGENT_BOT_HQ_SESSION_DIR, desktop = desktopUid, now = Date.now } = {}) {
+export async function startUi({ env = process.env, home = hqHome(env), port = 8093, machine, catalogKey, dir = uiDir(env), uids = () => allowedUids(channelDir(env)), elsewhere = () => otherDesktop(channelDir(env)), sessionDir = env.AGENT_BOT_HQ_SESSION_DIR, desktop = desktopUid, now = Date.now } = {}) {
   const sessions = new Map(); // session id -> { csrf, until }
   const links = new Map(); // one-time sign-in token -> expiry
   const getMachine = () => machine ?? createMachineClient({ home, key: loadKey(home, 'channel'), dir: channelDir(env) });
   const jobs = createJobs({ getMachine, getCatalogKey: () => catalogKey ?? loadKey(home, 'catalog') });
+  const autoUpdate = createAutoUpdate({ home, jobs, getMachine, now });
   const signIn = createSignIn({ uids, port: () => server.address().port, now });
   // The login helper is an extra: without it, HQ still serves everything else.
   let helpers;
@@ -207,6 +209,15 @@ export async function startUi({ home, env = process.env, port = 8093, machine, c
         }
         return send(res, 202, { job: b.action === 'refresh' ? jobs.start('refresh') : jobs.start(b.action, b.name, kind) });
       }
+      if (url.pathname === '/api/hq/auto-update') {
+        if (req.method === 'POST') {
+          const b = await readJson(req);
+          if (typeof b?.enabled !== 'boolean') return send(res, 400, { error: 'invalid', detail: 'enabled is true or false' });
+          autoUpdate.set(b.enabled);
+          void autoUpdate.tick();
+        }
+        if (req.method === 'GET' || req.method === 'POST') return send(res, 200, autoUpdate.status());
+      }
       const owner = url.pathname.startsWith('/api/hq/settings/') ? settings() : undefined;
       if (owner === null) {
         return send(res, 409, { error: 'other_account', detail: "Machine runs as the account that owns Homebrew, which is not the one logged in to this Mac's desktop, and HQ's login helper is not running there" });
@@ -244,11 +255,15 @@ export async function startUi({ home, env = process.env, port = 8093, machine, c
 
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });
   const { port: bound } = server.address();
+  void autoUpdate.tick();
+  const timer = setInterval(() => void autoUpdate.tick(), TICK_MS);
+  timer.unref();
   return {
     url: `http://127.0.0.1:${bound}/`,
     newLink,
     jobs,
     close: async () => {
+      clearInterval(timer);
       await Promise.all([helpers?.close(), new Promise((r) => { server.close(r); server.closeAllConnections(); })]);
     },
   };
