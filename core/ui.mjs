@@ -20,6 +20,7 @@ import { channelDir, createMachineClient, MachineRefused } from './machine.mjs';
 import { createJobs } from './packages.mjs';
 import { desktopUid, HelperRefused, startSessions } from './session.mjs';
 import { allowedUids, createSignIn } from './signin.mjs';
+import { updaterApps, updaterOff, updaterProfile } from './updaters.mjs';
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css',
@@ -116,7 +117,7 @@ function serveStatic(res, dir, path) {
   send(res, 200, readFileSync(target), { 'Content-Type': TYPES[extname(target)] ?? 'application/octet-stream' });
 }
 
-export async function startUi({ env = process.env, home = hqHome(env), port = 8093, machine, catalogKey, dir = uiDir(env), uids = () => allowedUids(channelDir(env), home), elsewhere = () => otherDesktop(channelDir(env)), sessionDir = env.AGENT_BOT_HQ_SESSION_DIR, desktop = desktopUid, now = Date.now } = {}) {
+export async function startUi({ env = process.env, home = hqHome(env), port = 8093, machine, catalogKey, dir = uiDir(env), uids = () => allowedUids(channelDir(env), home), elsewhere = () => otherDesktop(channelDir(env)), sessionDir = env.AGENT_BOT_HQ_SESSION_DIR, desktop = desktopUid, managed, now = Date.now } = {}) {
   const sessions = new Map(); // session id -> { csrf, until, uid }
   const links = new Map(); // one-time sign-in token -> { until, uid }
   const getMachine = () => machine ?? createMachineClient({ home, key: loadKey(home, 'channel'), dir: channelDir(env) });
@@ -201,6 +202,19 @@ export async function startUi({ env = process.env, home = hqHome(env), port = 80
       }
       if (url.pathname === '/api/hq/packages' && req.method === 'GET') {
         return send(res, 200, await getMachine().packages());
+      }
+      if (url.pathname.startsWith('/api/hq/app-updaters') && req.method === 'GET') {
+        const apps = updaterApps((await getMachine().packages()).packages);
+        if (url.pathname === '/api/hq/app-updaters') {
+          return send(res, 200, { apps: apps.map((a) => ({ ...a, off: updaterOff(a.id, managed) })) });
+        }
+        if (url.pathname === '/api/hq/app-updaters/profile') {
+          if (apps.length === 0) return send(res, 404, { error: 'not_found', detail: 'no app here has an updater that HQ can turn off' });
+          return send(res, 200, updaterProfile(apps.map((a) => a.id)), {
+            'Content-Type': 'application/x-apple-aspen-config',
+            'Content-Disposition': 'attachment; filename="agent-bot-hq-app-updates.mobileconfig"',
+          });
+        }
       }
       if (url.pathname === '/api/hq/jobs' && req.method === 'GET') return send(res, 200, { jobs: jobs.list() });
       if (url.pathname === '/api/hq/jobs' && req.method === 'POST') {

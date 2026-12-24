@@ -95,6 +95,8 @@ The UI is the Harbor web app built with the `hq` feature tag; point `AGENT_BOT_H
 | `GET /api/hq/packages` | Installed formulae and casks, with newer versions Homebrew knows of |
 | `GET /api/hq/jobs` | Recent package jobs: `queued`, `running`, `done`, `failed` or `unknown`; an automatic update of an open app is `waiting` |
 | `POST /api/hq/jobs` | Start one: `{action, name}`, action `install`, `upgrade` or `refresh`; add `kind: "cask"` to upgrade an app |
+| `GET /api/hq/app-updaters` | Apps whose own updater a profile can turn off, and whether it is off |
+| `GET /api/hq/app-updaters/profile` | That configuration profile, to download |
 | `GET /api/hq/auto-update` | Whether HQ updates apps by itself, and when it last looked. Off until an admin runs `sudo agent-bot-hq auto-update on` |
 | `GET /api/hq/settings/defaults?domain=&key=` | Read one macOS user default of the person at the desktop |
 | `POST /api/hq/settings/defaults` | Write one: `{domain, key, type, value}`, type `bool`, `int`, `float` or `string` |
@@ -115,6 +117,7 @@ HQ and the helper meet at a socket in `$AGENT_BOT_HQ_SESSION_DIR`, a folder only
 | `keys.mjs` | HQ's Ed25519 keys as 32-byte seeds in HQ's home |
 | `ui.mjs` | The local UI server and its HQ API |
 | `autoupdate.mjs` | Updates closed apps in the background, when switched on (off by default, needs a Machine that knows `upgrade_closed`) |
+| `updaters.mjs` | Makes the profile that turns off apps' own updaters |
 | `accounts.mjs` | The accounts an admin lets use the local UI |
 | `signin.mjs` | Which account may open the local UI, and the `ui` command's side of it |
 | `session.mjs` | The login helper that changes settings as the person at the desktop, and HQ's side of it |
