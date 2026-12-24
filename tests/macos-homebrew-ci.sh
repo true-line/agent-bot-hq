@@ -84,14 +84,14 @@ if [[ "$MACHINE_SRC" == published ]]; then
   brew install "$TAP/agent-bot-hq"
 else
   brew tap "$TAP" "file://$WORK/tap"
-  brew install "$TAP/managed-machine" "$TAP/agent-bot-hq"
+  brew install "$TAP/agent-bot-hq" # setup installs Machine
 fi
-brew list --versions managed-machine agent-bot-hq
 brew test "$TAP/agent-bot-hq"
 
 step 'One command starts and pairs both services'
 "$HQ" setup --json | tee "$WORK/setup.json"
 jq -e '.machine == "reported"' "$WORK/setup.json"
+brew list --versions managed-machine agent-bot-hq
 [[ "$("$HQ" service status --json | jq -r .state)" == running ]] || fail 'HQ is not running'
 
 step 'HQ installs a package through Machine'

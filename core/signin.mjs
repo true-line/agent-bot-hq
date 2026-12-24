@@ -116,12 +116,15 @@ export async function requestLink(port) {
 
 // Open the link in the default browser. The link goes through a private file,
 // not the command line, because every account can read process arguments.
+// Returns false when no browser can open it: over SSH, or when the terminal is
+// signed in to another account than the desktop, which cannot read the file.
 export async function openLink(url, { run, waitMs = 5000 }) {
   const dir = mkdtempSync(join(tmpdir(), 'agent-bot-hq-'));
   try {
     const page = join(dir, 'open.html');
     writeFileSync(page, `<!doctype html><meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url=${url}">Opening HQ`, { mode: 0o600 });
-    run('/usr/bin/open', [page]);
+    try { run('/usr/bin/open', [page], { stdio: 'ignore' }); } catch { return false; }
     await new Promise((r) => { setTimeout(r, waitMs); });
+    return true;
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

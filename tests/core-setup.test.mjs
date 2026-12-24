@@ -80,8 +80,22 @@ test('the ui command looks on the port the installed service saved', () => {
   assert.equal(uiPort({}, () => ({})), 8093);
 });
 
-test('setup names the missing Machine package', async () => {
-  await assert.rejects(setup(mac({ present: [] })), /brew install true-line\/agent-bot-machine\/managed-machine/);
+test('setup installs Machine first when it is missing', async () => {
+  const present = [];
+  const m = mac({ present });
+  const { exec } = m;
+  m.exec = (cmd, args) => { if (cmd.endsWith('/brew')) present.push(MACHINE); return exec(cmd, args); };
+  assert.equal((await setup(m)).machine, 'reported');
+  assert.deepEqual(m.ran.slice(0, 2), [
+    '/opt/homebrew/bin/brew install --formula true-line/agent-bot-machine/managed-machine',
+    `${MACHINE} daemon install --json`,
+  ]);
+});
+
+test('setup stops when Homebrew leaves Machine missing', async () => {
+  const m = mac({ present: [] });
+  await assert.rejects(setup(m), /did not install Agent-Bot Machine/);
+  assert.equal(m.ran.length, 1);
 });
 
 test('uninstall changes nothing without the typed word', async () => {

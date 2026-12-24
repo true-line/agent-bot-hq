@@ -8,14 +8,18 @@ No dependencies; Node 20 or later.
 
 ## Install (macOS)
 
-Install Machine v0.12.8 or later with [its installer](https://github.com/true-line/agent-bot-machine#install-on-a-fresh-mac), which also adds the Homebrew tap. Then:
+On a Mac with Homebrew:
 
 ```sh
+brew tap true-line/agent-bot-machine https://github.com/true-line/agent-bot-machine.git
 brew install true-line/agent-bot-machine/agent-bot-hq
 agent-bot-hq setup
+agent-bot-hq ui
 ```
 
-Run these in the account that owns Homebrew. To try a local change instead, `scripts/package-core.sh` and `scripts/core-formula.sh` build a package from source. `setup` starts Machine, creates the `_agent-bot-hq` account, installs the HQ service and pairs the two. It asks for a password through `sudo` for three things: Machine's LaunchDaemon, the account, and HQ's LaunchDaemon. Run `setup` again after `brew upgrade` to refresh the service's code, or after a failure to carry on. To move the web UI to another port, run `AGENT_BOT_HQ_UI_PORT=8100 agent-bot-hq setup`; `AGENT_BOT_HQ_UI=off` turns it off and `on` brings it back. The service remembers both. The sections below describe the same steps one at a time.
+On a Mac without Homebrew, run [Machine's installer](https://github.com/true-line/agent-bot-machine#install-on-a-fresh-mac) first. It installs Homebrew, Machine and the tap.
+
+Run these in the account that owns Homebrew. To try a local change instead, `scripts/package-core.sh` and `scripts/core-formula.sh` build a package from source. `setup` installs Machine with Homebrew when it is missing, starts it, creates the `_agent-bot-hq` account, installs the HQ service and pairs the two. It asks for a password through `sudo` for three things: Machine's LaunchDaemon, the account, and HQ's LaunchDaemon. Run `setup` again after `brew upgrade` to refresh the service's code, or after a failure to carry on. To move the web UI to another port, run `AGENT_BOT_HQ_UI_PORT=8100 agent-bot-hq setup`; `AGENT_BOT_HQ_UI=off` turns it off and `on` brings it back. The service remembers both. The sections below describe the same steps one at a time.
 
 ## Uninstall (macOS)
 
@@ -78,7 +82,7 @@ sudo agent-bot-hq service install
 
 The HQ service (`run`) serves HQ's local UI on `127.0.0.1:8093` (`AGENT_BOT_HQ_UI_PORT` to change, `AGENT_BOT_HQ_UI=off` to turn it off). `agent-bot-hq ui`, run from your own account, gets a one-time sign-in link from the service and opens it (`--no-open` only prints it). It looks on the port the installed service saved, unless `--port` or `AGENT_BOT_HQ_UI_PORT` names another. With no service running, the command serves the UI itself.
 
-Every account on the Mac can reach that port, so the service gives a link only to an account that proves who it is, by creating a file the service names in `/private/tmp`. The file also holds the port the command asked, so another server can't pass on HQ's challenge as its own. The account Machine runs as (the Homebrew owner), root and HQ's own account are allowed. Links expire after 10 minutes and sessions after 12 hours.
+Every account on the Mac can reach that port, so the service gives a link only to an account that proves who it is, by creating a file the service names in `/private/tmp`. The file also holds the port the command asked, so another server can't pass on HQ's challenge as its own. The account Machine runs as (the Homebrew owner), root and HQ's own account are allowed. When `ui` can't open a browser, for example in a terminal signed in to another account than the desktop, open the link it prints. Links expire after 10 minutes and sessions after 12 hours.
 
 One limit: browsers send a cookie to every port on the same host. If you open a page that another account on this Mac serves on `127.0.0.1`, that server receives HQ's session cookie.
 

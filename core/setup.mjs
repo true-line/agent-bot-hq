@@ -78,7 +78,10 @@ export function field(output, name) {
 export async function setup(deps = real) {
   deps.checkCaller();
   if (!deps.exists(MACHINE)) {
-    throw new Error(`Agent-Bot Machine is not installed. Install it first:\n\n  brew install ${TAP}/managed-machine`);
+    deps.say('Installing Agent-Bot Machine with Homebrew');
+    // The --json result is alone on stdout, so Homebrew's progress is not shown.
+    deps.exec(`${PREFIX}/bin/brew`, ['install', '--formula', `${TAP}/managed-machine`]);
+    if (!deps.exists(MACHINE)) throw new Error(`Homebrew did not install Agent-Bot Machine. Try it yourself, then run setup again:\n\n  brew install ${TAP}/managed-machine`);
   }
   if (!deps.exists(MACHINE_DAEMON)) {
     deps.say('Starting Machine, which manages this Mac for HQ');
