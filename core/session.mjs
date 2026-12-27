@@ -176,8 +176,12 @@ async function defaults({ domain, key, type, value }, run) {
   if (got.ok) return { state, domain, key, exists: true, type: kind.stdout.trim().replace(/^Type is /, ''), value: got.stdout.replace(/\n+$/, '') };
   // The write ran, but its value could not be read back: not a confirmed save.
   if (writing) return { state: 'unconfirmed', domain, key, exists: false, value: '' };
-  if (!kind.ok && kind.stderr.includes('does not exist')) return { state, domain, key, exists: false, value: '' };
-  throw new HelperRefused('defaults read failed');
+  // Not set, when defaults says so or when it cannot find the key but can
+  // read the domain. macOS 27 no longer says "does not exist".
+  if (!kind.ok && (kind.stderr.includes('does not exist') || (await run('/usr/bin/defaults', ['export', domain, '-'])).ok)) {
+    return { state, domain, key, exists: false, value: '' };
+  }
+  throw new HelperRefused(`defaults read failed: ${got.stderr.trim().split('\n').at(-1).trim().slice(0, 200) || 'it gave no reason'}`);
 }
 
 async function relaunch({ app }, run) {
