@@ -425,7 +425,7 @@ echo remove | "$HQ" uninstall
 no_helper
 # What is Machine's stays: its own names, its state directory, and the tap,
 # which holds HQ's formula too.
-not_machine() { grep -vE 'managed-machine|agent-machine|keyd|/\.local/state/agent-bot$|/Library/Taps/' || true; }
+not_machine() { grep -vE 'managed-machine|agent-machine|agent-bot-machine|keyd|/\.local/state/agent-bot$|/Library/Taps/' || true; }
 ours | not_machine > "$WORK/now"
 if comm -13 <(not_machine < "$WORK/before") "$WORK/now" | grep .; then fail 'HQ left something behind'; fi
 "$MM" system-daemon status --json | jq -e '.. | .state? // empty | select(. == "running")'
