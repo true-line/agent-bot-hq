@@ -13,9 +13,13 @@ import * as service from './service.mjs';
 const SUDO = '/usr/bin/sudo';
 const PREFIX = '/opt/homebrew';
 const MACHINE = `${PREFIX}/bin/managed-machine`;
-const MACHINE_DAEMON = '/Library/LaunchDaemons/dev.qwts.agent-machine.plist';
+// Machine up to v0.12.14 ran under the second label.
+const MACHINE_LABELS = ['ai.true-line.agent-bot-machine', 'dev.qwts.agent-machine'];
+const MACHINE_APP = `${PREFIX}/opt/managed-machine/Agent-Bot Machine.app`;
 const SELF = [process.execPath, fileURLToPath(new URL('./main.mjs', import.meta.url))];
 const TAP = 'true-line/agent-bot-machine';
+
+const machineLabel = (deps) => MACHINE_LABELS.find((label) => deps.exists(`/Library/LaunchDaemons/${label}.plist`));
 
 // The person sees each command's own errors and sudo's password prompt.
 const real = {
@@ -88,7 +92,8 @@ export async function setup(deps = real) {
     deps.exec(`${PREFIX}/bin/brew`, ['install', '--formula', `${TAP}/managed-machine`]);
     if (!deps.exists(MACHINE)) throw new Error(`Homebrew did not install Agent-Bot Machine. Try it yourself, then run setup again:\n\n  brew install ${TAP}/managed-machine`);
   }
-  if (!deps.exists(MACHINE_DAEMON)) {
+  const running = machineLabel(deps);
+  if (!running) {
     deps.say('Starting Machine, which manages this Mac for HQ');
     deps.exec(MACHINE, ['daemon', 'install', '--json']);
     deps.say('Your password lets Machine start at boot (root owns /Library/LaunchDaemons)');
@@ -96,7 +101,10 @@ export async function setup(deps = real) {
   } else {
     // "brew upgrade" leaves the old program running until something restarts it.
     deps.say('Restarting Machine, so it runs the installed version (needs root)');
-    deps.exec(SUDO, ['/bin/launchctl', 'kickstart', '-k', 'system/dev.qwts.agent-machine']);
+    // A Machine with an app installs its service again, which also gives a
+    // service from before the app its proper name in System Settings.
+    if (deps.exists(MACHINE_APP)) deps.exec(SUDO, [MACHINE, 'system-daemon', 'install', '--json']);
+    else deps.exec(SUDO, ['/bin/launchctl', 'kickstart', '-k', `system/${running}`]);
   }
   if (!deps.accountHome()) {
     deps.say(`Creating the ${service.ACCOUNT} account HQ runs in (needs root)`);
@@ -161,7 +169,7 @@ export async function uninstall({ yes = false } = {}, deps = real) {
     + 'holds and the packages it installed stay.');
   if (!yes && (await deps.ask('\nType remove to continue: ')).trim() !== 'remove') throw new Error('nothing was removed');
   // Machine stops trusting the key before the key's owner goes away.
-  if (deps.exists(MACHINE) && deps.exists(MACHINE_DAEMON) && deps.accountHome()) deps.exec(MACHINE, ['daemon', 'revoke-hq', '--json']);
+  if (deps.exists(MACHINE) && machineLabel(deps) && deps.accountHome()) deps.exec(MACHINE, ['daemon', 'revoke-hq', '--json']);
   deps.say('Your password is needed: root owns the service and the account');
   deps.exec(SUDO, [...SELF, 'service', 'purge', '--json']);
   const packaged = deps.homebrewPackage();

@@ -62,6 +62,17 @@ test('setup again only restarts Machine and refreshes the service and the pairin
   assert.match(m.ran[1], /service install/);
 });
 
+test('setup installs the service again when Machine has an app, under either label', async () => {
+  for (const daemon of [DAEMON, '/Library/LaunchDaemons/ai.true-line.agent-bot-machine.plist']) {
+    const m = mac({ present: [MACHINE, daemon, '/opt/homebrew/opt/managed-machine/Agent-Bot Machine.app'], account: true });
+    await setup(m);
+    assert.equal(m.ran.length, 4);
+    assert.equal(m.ran[0], `/usr/bin/sudo ${MACHINE} system-daemon install --json`);
+    await uninstall({ yes: true }, m);
+    assert.equal(m.ran[4], `${MACHINE} daemon revoke-hq --json`);
+  }
+});
+
 test('setup names the command that lets the desktop account in, and does not run it', async () => {
   const m = mac({ desktop: 'user', allowed: ['other'] });
   const result = await setup(m);

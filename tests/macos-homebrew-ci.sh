@@ -38,6 +38,11 @@ version="$(cat "$MACHINE_SRC/VERSION")"
 mkdir -p "$WORK/machine" "$WORK/tap/Formula"
 (cd "$MACHINE_SRC" && CGO_ENABLED=0 go build -ldflags "-X main.version=$version" -o "$WORK/machine/managed-machine" ./cmd/managed-machine)
 "$MACHINE_SRC/scripts/build-darwin-keyd" "$WORK/machine/agent-bot-keyd"
+app=''
+if [[ -x "$MACHINE_SRC/scripts/build-darwin-app" ]]; then
+  "$MACHINE_SRC/scripts/build-darwin-app" "$version" "$WORK/machine"
+  app='prefix.install "Agent-Bot Machine.app"'
+fi
 tar -czf "$WORK/managed-machine-$version.tar.gz" -C "$WORK" machine
 cat > "$WORK/tap/Formula/managed-machine.rb" <<RUBY
 class ManagedMachine < Formula
@@ -49,6 +54,7 @@ class ManagedMachine < Formula
   def install
     bin.install "managed-machine", "agent-bot-keyd"
     bin.install_symlink "managed-machine" => "agent-machine"
+    $app
   end
   def post_install
     chmod 0700, bin/"agent-bot-keyd"
@@ -265,6 +271,34 @@ if [[ "$MACHINE_SRC" != published ]]; then
   if said="$(as_hq brew install agent-bot-no-such-name 2>&1)"; then fail 'a missing name was installed'; fi
   grep -F 'no package or app named agent-bot-no-such-name' <<< "$said" || fail "unclear: $said"
 
+  step 'A package or app that an admin blocked is not installed'
+  refused() { # NAME WORDS
+    if said="$(as_hq brew install "$1" 2>&1)"; then fail "$1 was installed"; fi
+    grep -F "$2" <<< "$said" || fail "unclear: $said"
+  }
+  if (cd / && sudo -u _agent-bot-hq -H "$MM" daemon block figlet); then fail 'the account HQ runs in changed the list'; fi
+  "$MM" daemon block "$cask"
+  "$MM" daemon block figlet
+  refused "$cask" "An admin of this Mac blocked $cask"
+  refused figlet 'An admin of this Mac blocked figlet'
+  [[ ! -e "/Applications/$app" && ! -e "$P/Cellar/figlet" ]] || fail 'something was installed'
+  "$MM" daemon unblock figlet
+  as_hq brew install figlet
+  brew uninstall figlet
+  dep=''
+  for formula in jp2a w3m lynx aalib; do
+    dep="$(for d in $(brew deps --formula "$formula"); do [[ -e "$P/Cellar/$d" ]] || echo "$d"; done | sed -n 1p)"
+    [[ -z "$dep" || -e "$P/Cellar/$formula" ]] || break
+    dep=''
+  done
+  [[ -n "$dep" ]] || fail 'every formula in the list has its dependencies'
+  "$MM" daemon block "$dep"
+  refused "$formula" "$formula needs $dep, which an admin of this Mac blocked"
+  [[ ! -e "$P/Cellar/$formula" ]] || fail 'something was installed'
+  "$MM" daemon unblock "$dep"
+  "$MM" daemon unblock "$cask"
+  "$MM" daemon blocked --json | tee /dev/stderr | jq -e '(.blocked // "") == ""'
+
   step 'A profile turns off the updater of an app that HQ keeps up to date'
   id=''
   for cask in rectangle iina vlc; do
@@ -337,7 +371,9 @@ step 'Setup is safe to run again'
 saved_port() { plutil -extract EnvironmentVariables.AGENT_BOT_HQ_UI_PORT raw /Library/LaunchDaemons/ai.true-line.agent-bot-hq-core.plist; }
 AGENT_BOT_HQ_UI_PORT=8100 "$HQ" setup --json | jq -e '.machine == "reported"'
 [[ "$(saved_port)" == 8100 ]] || fail 'the web UI port was not saved'
-machine_pid() { sudo launchctl print system/dev.qwts.agent-machine | awk '$1 == "pid" { print $3; exit }'; }
+machine_label=ai.true-line.agent-bot-machine
+[[ -e "/Library/LaunchDaemons/$machine_label.plist" ]] || machine_label=dev.qwts.agent-machine
+machine_pid() { sudo launchctl print "system/$machine_label" | awk '$1 == "pid" { print $3; exit }'; }
 old="$(machine_pid)"
 "$HQ" setup --json | jq -e '.machine == "reported"'
 [[ -n "$old" && "$(machine_pid)" != "$old" ]] || fail 'setup did not restart Machine'

@@ -32,7 +32,9 @@ function fakeMac() {
       saved.set(id, { type: type.slice(1), value });
       return yes();
     }
-    if (key === 'broken' || key === 'lost') return no('cfprefsd is not answering');
+    if (domain === 'com.example.broken' || key === 'lost') return no('cfprefsd is not answering');
+    if (verb === 'export') return yes('<plist/>');
+    if (key === 'macos27' && !saved.has(id)) return no(`Error: Could not find key '${key}' in domain '${domain}'.\n`);
     if (!saved.has(id)) return no(`The domain/default pair of (${domain}, ${key}) does not exist`);
     return yes(verb === 'read' ? `${saved.get(id).value}\n` : `Type is ${saved.get(id).type}\n`);
   };
@@ -56,7 +58,8 @@ test('HQ reads and changes settings through the helper of the account it asks fo
   assert.deepEqual(await client.defaults('com.apple.dock', 'autohide'), { state: 'read', ...want });
   assert.deepEqual(await client.relaunch('Dock'), { state: 'relaunched' });
   assert.deepEqual(await client.relaunch('Finder'), { state: 'not-running' });
-  await assert.rejects(client.defaults('com.apple.dock', 'broken'), HelperRefused);
+  assert.equal((await client.defaults('com.apple.dock', 'macos27')).exists, false); // macOS 27 has other words for an unset key
+  await assert.rejects(client.defaults('com.example.broken', 'k'), (e) => e instanceof HelperRefused && /: cfprefsd is not answering$/.test(e.message));
   assert.equal((await client.defaults('com.apple.dock', 'lost', { type: 'int', value: '1' })).state, 'unconfirmed');
 });
 
