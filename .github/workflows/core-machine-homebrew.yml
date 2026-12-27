@@ -91,7 +91,8 @@ jobs:
         # Homebrew belongs to the desktop account, or to an administrator who
         # is only used in a terminal.
         admin: [desktop, terminal-only]
-    runs-on: macos-15
+    # One on each macOS, because macOS changes how it lists background items.
+    runs-on: ${{ matrix.admin == 'terminal-only' && 'xcode-27' || 'macos-15' }}
     timeout-minutes: 30
     env:
       MACHINE_REVISION: d9ff453be5c3b521278112be1a92bfc408985977

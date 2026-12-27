@@ -166,7 +166,8 @@ export async function uninstall({ yes = false } = {}, deps = real) {
   deps.exec(SUDO, [...SELF, 'service', 'purge', '--json']);
   const packaged = deps.homebrewPackage();
   if (packaged) {
-    deps.exec(`${PREFIX}/bin/brew`, ['uninstall', '--formula', `${TAP}/agent-bot-hq`]);
+    // An upgrade can leave older versions installed; --force removes them all.
+    deps.exec(`${PREFIX}/bin/brew`, ['uninstall', '--force', '--formula', `${TAP}/agent-bot-hq`]);
     deps.clearHomebrewTraces();
   }
   return { removed: true, package: packaged !== null };

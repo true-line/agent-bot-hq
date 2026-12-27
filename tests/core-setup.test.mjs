@@ -122,7 +122,7 @@ test('uninstall revokes the pairing, purges as root, then removes the package', 
   assert.deepEqual(m.ran, [
     `${MACHINE} daemon revoke-hq --json`,
     '/usr/bin/sudo node hq service purge --json',
-    '/opt/homebrew/bin/brew uninstall --formula true-line/agent-bot-machine/agent-bot-hq',
+    '/opt/homebrew/bin/brew uninstall --force --formula true-line/agent-bot-machine/agent-bot-hq',
     'clear Homebrew traces',
   ]);
   const alone = mac({ present: [], packaged: null });
