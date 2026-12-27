@@ -109,7 +109,7 @@ jobs:
           machine=machine # inside the checkout, so the other account gets it too
           # One job takes the Machine that has an app and a new launchd label
           # (agent-bot-machine 766), the other one the Machine before it.
-          if [[ '${{ matrix.admin }}' == terminal-only ]]; then MACHINE_REVISION=409499d384e213a0ab2c7e0cd71a4976dfaaa122; fi
+          if [[ '${{ matrix.admin }}' == terminal-only ]]; then MACHINE_REVISION=86987b60695ef61077dd15dd957f0590cdb5a7a5; fi
           git init -q "$machine"
           git -C "$machine" fetch -q --no-tags --depth=1 https://github.com/true-line/agent-bot-machine.git "$MACHINE_REVISION"
           git -C "$machine" checkout -q --detach FETCH_HEAD
