@@ -23,6 +23,10 @@ export const SESSION_LABEL = 'ai.true-line.agent-bot-hq-session';
 export const SESSION_PLIST = `/Library/LaunchAgents/${SESSION_LABEL}.plist`;
 export const SESSION_DIR = '/var/agent-bot-hq-session';
 export const CODE_DIR = '/Library/Application Support/agent-bot-hq';
+// macOS shows these file names in System Settings and Activity Monitor. Both
+// are copies of the package's launcher (core/launcher.c), next to HQ's code.
+export const PROGRAM = 'Agent-Bot HQ';
+export const SESSION_PROGRAM = 'Agent-Bot HQ Login Helper';
 // What Machine gives the account it creates; removal checks all of it.
 const ACCOUNT_HOME = '/var/agent-bot-hq';
 const ACCOUNT_ROLE = 'Agent Bot HQ';
@@ -32,6 +36,8 @@ export const PARTS = ['core', 'hq', 'sdk', 'governance', 'package.json'];
 const OPTIONAL_PARTS = ['ui'];
 
 const SOURCE = dirname(dirname(fileURLToPath(import.meta.url)));
+// scripts/package-core.sh compiles it into the package.
+const LAUNCHER = join(SOURCE, 'launcher');
 
 const xml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -67,13 +73,24 @@ const HEAD = `<?xml version="1.0" encoding="UTF-8"?>
 <dict>
 `;
 
-export function sessionPlist({ node, codeDir = CODE_DIR, packagePath = null }) {
+// How a job starts HQ's code: through its named program, which finds node in
+// its environment, or with node itself when the package has no launcher, as in
+// a source checkout.
+function start(name, { node, codeDir, launcher }, command) {
+  return {
+    args: [launcher ? join(codeDir, name) : node, join(codeDir, 'core', 'main.mjs'), command],
+    vars: launcher ? { AGENT_BOT_HQ_NODE: node } : {},
+  };
+}
+
+export function sessionPlist({ node, codeDir = CODE_DIR, packagePath = null, launcher = false }) {
+  const { args, vars } = start(SESSION_PROGRAM, { node, codeDir, launcher }, 'session');
   return `${HEAD}  <key>Label</key><string>${SESSION_LABEL}</string>
   <key>LimitLoadToSessionType</key><string>Aqua</string>
   <key>ProgramArguments</key>
-  ${array([node, join(codeDir, 'core', 'main.mjs'), 'session'])}
+  ${array(args)}
   <key>EnvironmentVariables</key>
-  ${dict({ AGENT_BOT_HQ_SESSION_DIR: SESSION_DIR, ...(packagePath && { AGENT_BOT_HQ_PACKAGE: packagePath }) })}
+  ${dict({ AGENT_BOT_HQ_SESSION_DIR: SESSION_DIR, ...vars, ...(packagePath && { AGENT_BOT_HQ_PACKAGE: packagePath }) })}
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key>${keepAlive(packagePath)}
   <key>ThrottleInterval</key><integer>30</integer>
@@ -82,9 +99,9 @@ export function sessionPlist({ node, codeDir = CODE_DIR, packagePath = null }) {
 `;
 }
 
-export function plist({ node, codeDir = CODE_DIR, home, env = {}, packagePath = null }) {
-  const args = [node, join(codeDir, 'core', 'main.mjs'), 'run'];
-  const vars = { HOME: home, PATH: '/usr/bin:/bin:/usr/sbin:/sbin', ...(packagePath && { AGENT_BOT_HQ_PACKAGE: packagePath }), ...env };
+export function plist({ node, codeDir = CODE_DIR, home, env = {}, packagePath = null, launcher = false }) {
+  const { args, vars: found } = start(PROGRAM, { node, codeDir, launcher }, 'run');
+  const vars = { HOME: home, PATH: '/usr/bin:/bin:/usr/sbin:/sbin', ...found, ...(packagePath && { AGENT_BOT_HQ_PACKAGE: packagePath }), ...env };
   return `${HEAD}  <key>Label</key><string>${LABEL}</string>
   <key>UserName</key><string>${ACCOUNT}</string>
   <key>GroupName</key><string>${ACCOUNT}</string>
@@ -132,8 +149,11 @@ function copyCode(codeDir) {
       filter: (src) => !/(^|\/)(node_modules|\.git)(\/|$)/.test(src),
     });
   }
+  const launcher = existsSync(LAUNCHER);
+  if (launcher) for (const name of [PROGRAM, SESSION_PROGRAM]) cpSync(LAUNCHER, join(codeDir, name));
   execFileSync('/usr/sbin/chown', ['-R', 'root:wheel', codeDir]);
   execFileSync('/bin/chmod', ['-R', 'u=rwX,go=rX', codeDir]);
+  return launcher;
 }
 
 function asAccount(home, node, codeDir, args, options = {}) {
@@ -231,7 +251,7 @@ export async function install({ codeDir = CODE_DIR, env = uiSettings(process.env
   }
   await stopSessions();
   try { execFileSync('/bin/launchctl', ['bootout', `system/${LABEL}`], { stdio: 'ignore' }); } catch { /* not loaded */ }
-  copyCode(codeDir);
+  const launcher = copyCode(codeDir);
   // HQ makes its channel key in its own home, as its own account.
   const pair = JSON.parse(asAccount(home, node, codeDir, ['pair', '--json']));
   const packagePath = homebrewPackage();
@@ -239,8 +259,8 @@ export async function install({ codeDir = CODE_DIR, env = uiSettings(process.env
   mkdirSync(SESSION_DIR);
   chmodSync(SESSION_DIR, 0o755);
   execFileSync('/usr/sbin/chown', [`${ACCOUNT}:${ACCOUNT}`, SESSION_DIR]);
-  writeRootPlist(PLIST, plist({ node, codeDir, home, env: { ...env, AGENT_BOT_HQ_SESSION_DIR: SESSION_DIR }, packagePath }));
-  writeRootPlist(SESSION_PLIST, sessionPlist({ node, codeDir, packagePath }));
+  writeRootPlist(PLIST, plist({ node, codeDir, home, env: { ...env, AGENT_BOT_HQ_SESSION_DIR: SESSION_DIR }, packagePath, launcher }));
+  writeRootPlist(SESSION_PLIST, sessionPlist({ node, codeDir, packagePath, launcher }));
   execFileSync('/bin/launchctl', ['bootstrap', 'system', PLIST]);
   // Accounts that sign in later get the helper from launchd.
   for (const uid of desktopUids()) execFileSync('/bin/launchctl', ['bootstrap', `gui/${uid}`, SESSION_PLIST]);

@@ -63,7 +63,7 @@ jobs:
   package:
     name: Package HQ and publish when asked
     needs: ui
-    runs-on: ubuntu-24.04
+    runs-on: macos-15 # the package has a compiled macOS program
     timeout-minutes: 10
     permissions:
       actions: read

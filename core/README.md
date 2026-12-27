@@ -76,7 +76,7 @@ sudo managed-machine members apply <plan-id> --admin
 sudo agent-bot-hq service install
 ```
 
-`service install` copies HQ's code to `/Library/Application Support/agent-bot-hq` (owned by root, so the service account can't change it), makes HQ's channel key in the account's home, starts the job `ai.true-line.agent-bot-hq-core`, adds the login helper to every desktop login, and prints the `managed-machine daemon pair` command for the admin to run. `service status` shows the job, and `sudo agent-bot-hq service uninstall` removes the job and code but keeps the account and keys; `service purge` removes those too. To run an HQ command as the service account, use `sudo -u _agent-bot-hq -H agent-bot-hq <command>`.
+`service install` copies HQ's code to `/Library/Application Support/agent-bot-hq` (owned by root, so the service account can't change it), makes HQ's channel key in the account's home, starts the job `ai.true-line.agent-bot-hq-core`, adds the login helper to every desktop login, and prints the `managed-machine daemon pair` command for the admin to run. macOS lists the two as Agent-Bot HQ and Agent-Bot HQ Login Helper: each runs in a copy of a small program, `launcher.c`, that loads Homebrew's Node library into itself. If that library can't be loaded, the service runs as plain `node`. A source checkout has no compiled launcher and also uses `node`. `service status` shows the job, and `sudo agent-bot-hq service uninstall` removes the job and code but keeps the account and keys; `service purge` removes those too. To run an HQ command as the service account, use `sudo -u _agent-bot-hq -H agent-bot-hq <command>`.
 
 ## Local UI
 
@@ -123,6 +123,7 @@ HQ and the helper meet at a socket in `$AGENT_BOT_HQ_SESSION_DIR`, a folder only
 | `session.mjs` | The login helper that changes settings as the person at the desktop, and HQ's side of it |
 | `packages.mjs` | Install, upgrade and refresh jobs through Machine |
 | `service.mjs` | The macOS LaunchDaemon install in the `_agent-bot-hq` account |
+| `launcher.c` | The program both services run in, so that macOS shows HQ's name and not `node` |
 | `setup.mjs` | `setup` and `uninstall`: Machine, the account, the service and pairing in one command |
 | `machine.mjs` | Machine channel client: signed requests, verified replies, the daemon key pin |
 | `catalog.mjs` | The `agent-bot-catalog/1` envelope Machine accepts |
