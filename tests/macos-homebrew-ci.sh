@@ -55,8 +55,10 @@ class ManagedMachine < Formula
   end
 end
 RUBY
-sha="$("$ROOT/scripts/package-core.sh" 0.0.1 "$WORK/agent-bot-hq-0.0.1.tar.gz")"
-"$ROOT/scripts/core-formula.sh" 0.0.1 "file://$WORK/agent-bot-hq-0.0.1.tar.gz" "$sha" > "$WORK/tap/Formula/agent-bot-hq.rb"
+# The published HQ comes first, so that this build is an upgrade.
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/true-line/agent-bot-machine/main/Formula/agent-bot-hq.rb -o "$WORK/tap/Formula/agent-bot-hq.rb"
+sha="$("$ROOT/scripts/package-core.sh" 99.0.0 "$WORK/agent-bot-hq-99.0.0.tar.gz")"
+"$ROOT/scripts/core-formula.sh" 99.0.0 "file://$WORK/agent-bot-hq-99.0.0.tar.gz" "$sha" > "$WORK/agent-bot-hq.rb"
 git -C "$WORK/tap" init -q
 git -C "$WORK/tap" add .
 git -C "$WORK/tap" -c user.name=ci -c user.email=ci@invalid -c commit.gpgsign=false commit -qm 'Local packages'
@@ -94,6 +96,34 @@ step 'One command starts and pairs both services'
 jq -e '.machine == "reported"' "$WORK/setup.json"
 brew list --versions managed-machine agent-bot-hq
 [[ "$("$HQ" service status --json | jq -r .state)" == running ]] || fail 'HQ is not running'
+
+if [[ "$MACHINE_SRC" != published ]]; then
+  CORE=ai.true-line.agent-bot-hq-core HELPER=ai.true-line.agent-bot-hq-session
+  # The names macOS gives a launchd job: in the background items list, and as
+  # a process, which Activity Monitor shows.
+  item_name() { sudo sfltool dumpbtm | awk -v id="$1" '$1 == "Name:" { sub(/^ *Name: /, ""); name = $0 } $1 == "Identifier:" && $2 ~ ("\\." id "$") { print name }' | sort -u; }
+  process_name() { ps -o ucomm= -p "$(sudo launchctl print "$1" | awk '$1 == "pid" { print $3; exit }')" | sed 's/ *$//'; }
+  desktop="gui/$(stat -f %u /dev/console)"
+  names() { echo "$(item_name "$CORE")|$(process_name "system/$CORE")|$(item_name "$HELPER")|$(process_name "$desktop/$HELPER")"; }
+
+  step 'After an upgrade, macOS shows both services under their own names'
+  echo "published: $(names)"
+  cp "$WORK/agent-bot-hq.rb" "$(brew --repository "$TAP")/Formula/agent-bot-hq.rb"
+  brew upgrade --formula "$TAP/agent-bot-hq"
+  brew list --versions agent-bot-hq | grep -F 99.0.0
+  "$HQ" setup --json | tee "$WORK/setup.json"
+  jq -e '.machine == "reported"' "$WORK/setup.json"
+  for _ in $(seq 20); do got="$(names)" || got=''; [[ "$got" == 'Agent-Bot HQ|Agent-Bot HQ|Agent-Bot HQ Login Helper|Agent-Bot HQ Log' ]] && break; sleep 1; done
+  echo "now: $got" # ps cuts a name at 16 characters
+  [[ "$got" == 'Agent-Bot HQ|Agent-Bot HQ|Agent-Bot HQ Login Helper|Agent-Bot HQ Log' ]] || fail 'macOS shows other names'
+
+  step 'HQ still starts when it cannot load the Node library'
+  code='/Library/Application Support/agent-bot-hq'
+  mkdir -p "$WORK/plain/bin"
+  printf '#!/bin/sh\necho "plain node: $1"\n' > "$WORK/plain/bin/node"
+  chmod 755 "$WORK/plain/bin/node"
+  [[ "$(AGENT_BOT_HQ_NODE="$WORK/plain/bin/node" "$code/Agent-Bot HQ" hello)" == 'plain node: hello' ]] || fail 'no fallback to node'
+fi
 
 step 'HQ installs a package through Machine'
 as_hq() { (cd / && sudo -u _agent-bot-hq -H "$HQ" "$@"); }

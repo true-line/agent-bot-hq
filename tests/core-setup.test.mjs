@@ -180,6 +180,14 @@ test('the login helper runs in every desktop login, from the service\'s code', (
   assert.doesNotMatch(xml, /UserName|StandardOutPath|StandardErrorPath/);
 });
 
+test('with the packaged launcher, each service runs under its own name', () => {
+  const at = { node: '/opt/node', codeDir: '/c d', launcher: true };
+  for (const [xml, name, command] of [[plist({ ...at, home: '/h' }), 'Agent-Bot HQ', 'run'], [sessionPlist(at), 'Agent-Bot HQ Login Helper', 'session']]) {
+    assert.match(xml, new RegExp(`<array>\\s*<string>/c d/${name}</string>\\s*<string>/c d/core/main\\.mjs</string>\\s*<string>${command}</string>`));
+    assert.match(xml, /<key>AGENT_BOT_HQ_NODE<\/key><string>\/opt\/node<\/string>/);
+  }
+});
+
 test('only people signed in to the desktop are found', () => {
   const exec = (cmd, args) => {
     if (cmd.endsWith('dscl')) return '_agent-bot-hq            300\nroot                     0\na                        501\nbrewadmin                502\n';
