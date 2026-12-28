@@ -91,7 +91,8 @@ jobs:
         # Homebrew belongs to the desktop account, or to an administrator who
         # is only used in a terminal.
         admin: [desktop, terminal-only]
-    runs-on: macos-15
+    # One on each macOS, because macOS changes how it lists background items.
+    runs-on: ${{ matrix.admin == 'terminal-only' && 'xcode-27' || 'macos-15' }}
     timeout-minutes: 30
     env:
       MACHINE_REVISION: 0dda9fccbb6a45a8f7c750460b6705083aab8ea4
@@ -106,6 +107,9 @@ jobs:
       - name: Fetch the pinned Machine source
         run: |
           machine=machine # inside the checkout, so the other account gets it too
+          # One job takes the Machine that has an app and a new launchd label
+          # (agent-bot-machine 766), the other one the Machine before it.
+          if [[ '${{ matrix.admin }}' == terminal-only ]]; then MACHINE_REVISION=86987b60695ef61077dd15dd957f0590cdb5a7a5; fi
           git init -q "$machine"
           git -C "$machine" fetch -q --no-tags --depth=1 https://github.com/true-line/agent-bot-machine.git "$MACHINE_REVISION"
           git -C "$machine" checkout -q --detach FETCH_HEAD

@@ -62,6 +62,17 @@ test('setup again only restarts Machine and refreshes the service and the pairin
   assert.match(m.ran[1], /service install/);
 });
 
+test('setup installs the service again when Machine has an app, under either label', async () => {
+  for (const daemon of [DAEMON, '/Library/LaunchDaemons/ai.true-line.agent-bot-machine.plist']) {
+    const m = mac({ present: [MACHINE, daemon, '/opt/homebrew/opt/managed-machine/Agent-Bot Machine.app'], account: true });
+    await setup(m);
+    assert.equal(m.ran.length, 4);
+    assert.equal(m.ran[0], `/usr/bin/sudo ${MACHINE} system-daemon install --json`);
+    await uninstall({ yes: true }, m);
+    assert.equal(m.ran[4], `${MACHINE} daemon revoke-hq --json`);
+  }
+});
+
 test('setup names the command that lets the desktop account in, and does not run it', async () => {
   const m = mac({ desktop: 'user', allowed: ['other'] });
   const result = await setup(m);
@@ -122,7 +133,7 @@ test('uninstall revokes the pairing, purges as root, then removes the package', 
   assert.deepEqual(m.ran, [
     `${MACHINE} daemon revoke-hq --json`,
     '/usr/bin/sudo node hq service purge --json',
-    '/opt/homebrew/bin/brew uninstall --formula true-line/agent-bot-machine/agent-bot-hq',
+    '/opt/homebrew/bin/brew uninstall --force --formula true-line/agent-bot-machine/agent-bot-hq',
     'clear Homebrew traces',
   ]);
   const alone = mac({ present: [], packaged: null });
@@ -178,6 +189,14 @@ test('the login helper runs in every desktop login, from the service\'s code', (
   assert.match(xml, /<key>AGENT_BOT_HQ_SESSION_DIR<\/key><string>\/var\/agent-bot-hq-session<\/string>/);
   assert.match(xml, /PathState/);
   assert.doesNotMatch(xml, /UserName|StandardOutPath|StandardErrorPath/);
+});
+
+test('with the packaged launcher, each service runs under its own name', () => {
+  const at = { node: '/opt/node', codeDir: '/c d', launcher: true };
+  for (const [xml, name, command] of [[plist({ ...at, home: '/h' }), 'Agent-Bot HQ', 'run'], [sessionPlist(at), 'Agent-Bot HQ Login Helper', 'session']]) {
+    assert.match(xml, new RegExp(`<array>\\s*<string>/c d/${name}</string>\\s*<string>/c d/core/main\\.mjs</string>\\s*<string>${command}</string>`));
+    assert.match(xml, /<key>AGENT_BOT_HQ_NODE<\/key><string>\/opt\/node<\/string>/);
+  }
 });
 
 test('only people signed in to the desktop are found', () => {
