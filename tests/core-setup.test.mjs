@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { desktopUids, homebrewPackage, plist, sessionPlist, uiPort, uiSettings, untilPackageRemoved } from '../core/service.mjs';
-import { clearHomebrewTraces, field, reason, setup, setupText, uninstall } from '../core/setup.mjs';
+import { clearHomebrewTraces, field, reason, run, setup, setupText, uninstall } from '../core/setup.mjs';
 
 const MACHINE = '/opt/homebrew/bin/managed-machine';
 const DAEMON = '/Library/LaunchDaemons/dev.qwts.agent-machine.plist';
@@ -196,6 +196,16 @@ test('a failed step reports the reason the command gave', () => {
   assert.equal(reason('{"diagnostic":"MM_X","message":"not paired"}\n'), 'not paired');
   assert.equal(reason('{\n  "records": []\n}\n'), undefined);
   assert.equal(reason(''), undefined);
+});
+
+test('a real command\'s failure is read from stderr and stdout', () => {
+  const node = (code, readErrors) => run(process.execPath, ['-e', code], readErrors);
+  // Machine writes its JSON to stderr, HQ to stdout.
+  assert.throws(() => node(`console.error('{"diagnostic":"MM_X","message":"no matching private key"}'); process.exit(1)`, true), { message: 'no matching private key' });
+  assert.throws(() => node(`console.log('{"error":"no node"}'); process.exit(1)`, false), { message: 'no node' });
+  assert.throws(() => node('process.exit(3)', true), /^Error: Command failed: /);
+  assert.throws(() => run('/nonexistent', [], true), /ENOENT/);
+  assert.equal(node(`console.log('{"ok":true}')`, true), '{"ok":true}\n');
 });
 
 test('only HQ\'s own Homebrew download, log and lock are cleared', () => {

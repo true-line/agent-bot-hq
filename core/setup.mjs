@@ -1,7 +1,7 @@
 // One command to install, and one to remove, Machine and HQ as services on a
 // Mac. Run by the Mac's admin (the account that owns Homebrew) in their own
 // terminal, without sudo: each step that needs root asks through sudo.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
@@ -22,16 +22,22 @@ const TAP = 'true-line/agent-bot-machine';
 
 const machineLabel = (deps) => MACHINE_LABELS.find((label) => deps.exists(`/Library/LaunchDaemons/${label}.plist`));
 
-// The person sees each command's own errors and sudo's password prompt.
+// The person sees each command's own errors and sudo's password prompt. Machine
+// reports a failure as JSON on stderr, so its stderr is read as well: setup acts
+// on some failures, and the person gets the message instead of the JSON.
+export function run(cmd, args, readErrors = cmd === MACHINE) {
+  const got = spawnSync(cmd, args, { encoding: 'utf8', stdio: ['inherit', 'pipe', readErrors ? 'pipe' : 'inherit'], cwd: '/', maxBuffer: 64 * 1024 * 1024 });
+  const why = got.error || got.status !== 0 ? reason(got.stderr ?? '') ?? reason(got.stdout ?? '') : undefined;
+  if (why) throw new Error(why);
+  if (got.stderr) process.stderr.write(got.stderr);
+  if (got.error) throw got.error;
+  if (got.status !== 0) throw new Error(`Command failed: ${[cmd, ...args].join(' ')}`);
+  return got.stdout;
+}
+
 const real = {
   exists: existsSync,
-  exec(cmd, args) {
-    try {
-      return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'], cwd: '/' });
-    } catch (e) {
-      throw new Error(reason(e.stdout) ?? e.message);
-    }
-  },
+  exec: (cmd, args) => run(cmd, args),
   say: (line) => console.error(line),
   sleep,
   accountHome: () => service.accountHome(),
@@ -57,8 +63,8 @@ const real = {
   },
 };
 
-// With --json a failing command explains itself on stdout, as HQ's "error" or
-// Machine's "message". Without this the person sees only "Command failed".
+// With --json a failing command explains itself, as HQ's "error" on stdout or
+// Machine's "message" on stderr. Without this the person sees only "Command failed".
 export function reason(output) {
   for (const name of ['error', 'message']) {
     try { return field(output, name); } catch { /* not in this output */ }
