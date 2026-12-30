@@ -136,8 +136,7 @@ export function setupText(result) {
   return `Machine and HQ are running and paired. Both start when this Mac boots.
 
   agent-bot-hq ui                    open HQ's web UI
-  sudo -u ${result.account} -H agent-bot-hq connect
-                                     connect this Mac to Harbor (optional)
+  sudo agent-bot-hq connect          connect this Mac to Harbor (optional)
 ${result.allow ? `
 ${result.allow} is signed in to the desktop and can't open the web UI yet. To allow it:
 

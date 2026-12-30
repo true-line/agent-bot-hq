@@ -103,7 +103,7 @@ function createFileKeyHarbor({ home, server = DEFAULT_IDENTITY_SERVICE, fetchImp
     try { body = JSON.parse(bytes.toString('utf8')); } catch { throw new Error(`Harbor's reply to ${path} is not JSON`); }
     if (body?.error === 'device_revoked' || body?.error_description === 'device_revoked') {
       enrollment.markRevoked('device_revoked');
-      throw new Error('Harbor revoked this device. Run `agent-bot-hq connect --force` to enroll again.');
+      throw new Error('Harbor revoked this device. Run `sudo agent-bot-hq connect --force` to enroll again.');
     }
     return { status: res.status, body };
   }
@@ -122,7 +122,8 @@ function createFileKeyHarbor({ home, server = DEFAULT_IDENTITY_SERVICE, fetchImp
     if (out.status !== 200 || out.body?.token_type !== 'DPoP' || typeof out.body.access_token !== 'string') {
       throw new Error(`Harbor refused an access token: ${out.body?.error ?? `HTTP ${out.status}`}`);
     }
-    return { token: out.body.access_token, privateKey, ephemeralJwk };
+    const seconds = Number.isFinite(out.body.expires_in) ? out.body.expires_in : 0;
+    return { token: out.body.access_token, privateKey, ephemeralJwk, until: clock.now() + (seconds - 60) * 1000 };
   }
 
   function dpopProof({ privateKey, ephemeralJwk, token }, method, path, jti) {
@@ -133,9 +134,25 @@ function createFileKeyHarbor({ home, server = DEFAULT_IDENTITY_SERVICE, fetchImp
     return `${input}.${b64url(sign('sha256', Buffer.from(input), { key: privateKey, dsaEncoding: 'ieee-p1363' }))}`;
   }
 
+  // One authenticated call. A token is used until a minute before it ends.
+  let access;
+  async function call(method, path, body) {
+    if (!access || access.until <= clock.now()) access = await accessToken();
+    const jti = randomBytes(24).toString('base64url');
+    const out = await signedRequest(path, {
+      method,
+      headers: { accept: 'application/json', authorization: `DPoP ${access.token}`, DPoP: dpopProof(access, method, path, jti),
+        ...(body !== undefined && { 'content-type': 'application/json' }) },
+      ...(body !== undefined && { body }),
+    }, jti);
+    if (out.status === 401) access = undefined;
+    return out;
+  }
+
   return {
     server,
     deviceKey: 'file',
+    call,
     // Starts the grant and returns the code the owner approves in Harbor.
     async connect({ force = false, deviceName } = {}) {
       ensureKey();
@@ -150,11 +167,7 @@ function createFileKeyHarbor({ home, server = DEFAULT_IDENTITY_SERVICE, fetchImp
     // Calls in to Harbor. Harbor updates the device's last_seen on every
     // authenticated daemon call, which is what shows the Mac as active.
     async checkIn() {
-      const access = await accessToken();
-      const jti = randomBytes(24).toString('base64url');
-      const out = await signedRequest(WHOAMI, {
-        method: 'GET', headers: { accept: 'application/json', authorization: `DPoP ${access.token}`, DPoP: dpopProof(access, 'GET', WHOAMI, jti) },
-      }, jti);
+      const out = await call('GET', WHOAMI);
       if (out.status !== 200 || typeof out.body?.device?.id !== 'string') throw new Error(`Harbor check-in failed: ${out.body?.error ?? `HTTP ${out.status}`}`);
       return { device: out.body.device, server_time: out.body.server_time };
     },

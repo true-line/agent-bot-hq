@@ -174,6 +174,16 @@ export function asService(args) {
   }
 }
 
+export const installed = () => existsSync(PLIST);
+
+// The same for a command that talks to the person while it runs.
+export function asServiceLive(args) {
+  const home = accountHome();
+  if (!home) throw new Error(`there is no ${ACCOUNT} account. Run agent-bot-hq setup first`);
+  // The command has said on this terminal what went wrong.
+  try { asAccount(home, stableNode(), CODE_DIR, args, { stdio: 'inherit' }); } catch (e) { process.exit(e.status ?? 1); }
+}
+
 function requireRoot() {
   if (process.platform !== 'darwin') throw new Error('service install is for macOS');
   if (process.getuid() !== 0) throw new Error('run this with sudo');

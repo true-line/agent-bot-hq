@@ -8,6 +8,7 @@ import { createHarbor } from './harbor.mjs';
 import { ensureHome as loadHome, fingerprint, hqHome, loadKey } from './keys.mjs';
 import { channelDir, createMachineClient, MachineRefused } from './machine.mjs';
 import { brewApply } from './packages.mjs';
+import { startLink } from './relay.mjs';
 import * as service from './service.mjs';
 import * as lifecycle from './setup.mjs';
 
@@ -29,10 +30,10 @@ const USAGE = `usage: agent-bot-hq <command> [--json]
   ui accounts            (macOS, sudo) list those accounts
   auto-update on|off     (macOS, sudo) keep apps up to date in the background, or stop that
   auto-update            (macOS, sudo) show whether that is on
-  connect [--force]      connect this Mac to Harbor; prints a code to approve there
-  harbor status          show whether this Mac is connected to Harbor
-  harbor check-in        call in to Harbor once, so it shows this Mac as active
-  run                    stay running: serve the local UI and check in to Harbor
+  connect [--force]      (macOS: sudo) join this Mac to Harbor; prints a code to approve there
+  harbor status          (macOS: sudo) show whether this Mac is joined to Harbor
+  harbor check-in        (macOS: sudo) call in to Harbor once, so it shows this Mac as active
+  run                    stay running: serve the local UI, check in to Harbor and do what it asks
   service install        (macOS, sudo) run HQ as a LaunchDaemon in the _agent-bot-hq account
   service uninstall      (macOS, sudo) remove that LaunchDaemon; the account and keys stay
   service purge          (macOS, sudo) remove the LaunchDaemon, the account and the keys
@@ -44,8 +45,6 @@ Harbor is $AGENT_BOT_HARBOR (default https://agents.true-line.ai).
 The Harbor device key is a file in HQ's home. AGENT_BOT_HQ_DEVICE_KEY=machine
 has Machine hold and sign with it instead (needs owner-presence pairing and a
 signed keyd; not part of the pilot).`;
-
-export const CHECK_IN_MS = 5 * 60_000;
 
 export function pairCommand(pub) {
   return `managed-machine daemon pair --client agent-daemon --enroll ${pub.toString('hex')} --fingerprint ${fingerprint(pub)}`;
@@ -67,6 +66,15 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
     }
     if (userInfo().username !== service.ACCOUNT) throw new Error(`run this as an admin of this Mac: sudo agent-bot-hq ${args.join(' ')}`);
     return false;
+  };
+
+  // Joining Harbor belongs to the service: it holds the device key and checks
+  // in. In any other account, connect would join a copy nothing keeps alive.
+  const forService = () => {
+    if (!service.installed() || userInfo().username === service.ACCOUNT) return false;
+    if (process.getuid() !== 0) throw new Error(`run this as an admin of this Mac: sudo agent-bot-hq ${args.join(' ')}`);
+    service.asServiceLive(argv);
+    return true;
   };
 
   if (cmd === 'pair' && !sub) {
@@ -168,10 +176,12 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
     ...(env.AGENT_BOT_HQ_DEVICE_KEY && { deviceKey: env.AGENT_BOT_HQ_DEVICE_KEY }), ...harborOptions });
 
   if (cmd === 'connect' && !sub) {
+    if (forService()) return 0;
     const h = harbor();
     const grant = await h.connect({ force });
     const url = grant.verification_uri_complete ?? grant.verification_uri;
-    print(`To connect this Mac to Harbor, open\n\n  ${url}\n\nand approve code ${grant.user_code}. Waiting for approval...`,
+    print(`To connect this Mac to Harbor, open\n\n  ${url}\n\nand approve code ${grant.user_code}. From then on, you can install and update packages on this Mac`
+      + ' from Harbor, unless you approve it as read-only.\nWaiting for approval...',
       { user_code: grant.user_code, verification_uri: url, expires_at: grant.expires_at });
     // The enrollment polls on unreferenced timers; keep this foreground
     // command alive until Harbor answers.
@@ -185,12 +195,14 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
   }
 
   if (cmd === 'harbor' && sub === 'status' && !arg) {
+    if (forService()) return 0;
     const status = harbor().status();
     print(status.enrolled ? `Connected to ${status.server} as ${status.device_id}` : `Not connected to ${status.server}`, status);
     return 0;
   }
 
   if (cmd === 'harbor' && sub === 'check-in' && !arg) {
+    if (forService()) return 0;
     const seen = await harbor().checkIn();
     print(`Harbor saw ${seen.device.name} at ${seen.server_time}`, seen);
     return 0;
@@ -234,13 +246,6 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
   }
 
   if (cmd === 'run' && !sub) {
-    const tick = async () => {
-      // A fresh client each time, so `connect --force` from another
-      // process (a new device key) is picked up without a restart.
-      const h = harbor();
-      if (!h.status().enrolled) return;
-      try { await h.checkIn(); } catch (e) { console.error(`agent-bot-hq: Harbor check-in failed: ${e.message}`); }
-    };
     // The local UI is part of the service. A port in use must not stop the
     // Harbor check-ins, so it is reported and HQ carries on.
     let ui;
@@ -251,13 +256,18 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
         console.error(`agent-bot-hq: local UI on ${ui.url}`);
       } catch (e) { console.error(`agent-bot-hq: local UI did not start: ${e.message}`); }
     }
-    await tick();
-    const timer = setInterval(tick, CHECK_IN_MS);
+    const link = startLink({
+      harbor, home,
+      machine: createMachineClient({ home, key: loadKey(home, 'channel'), dir: channelDir(env) }),
+      catalogKey: loadKey(home, 'catalog'),
+      // In turn with the page's own package jobs: they share Machine's catalog.
+      ...(ui && { exclusive: ui.jobs.exclusive }),
+    });
     await new Promise((resolve) => {
       for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, resolve);
       if (env.AGENT_BOT_HQ_PACKAGE) service.untilPackageRemoved(env.AGENT_BOT_HQ_PACKAGE).then(resolve);
     });
-    clearInterval(timer);
+    link.stop();
     await ui?.close();
     return 0;
   }

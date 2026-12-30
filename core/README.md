@@ -59,10 +59,21 @@ node core/main.mjs brew install ripgrep
 ## Connect to Harbor
 
 ```sh
-node core/main.mjs connect
+sudo agent-bot-hq connect
 ```
 
-HQ makes a P-256 device key in its home (`signer/device-key.pem`, 0600) and starts Harbor's device-code grant. It prints a link and a code; approve it in Harbor. HQ then checks in once, and Harbor lists the Mac as an active device. `node core/main.mjs run` stays running and checks in every five minutes, which keeps the Mac marked active. `harbor status` and `harbor check-in` do one step each. Set `AGENT_BOT_HARBOR` to use another Harbor than `https://agents.true-line.ai`.
+The service holds the device key and checks in, so with the service installed this runs as its account, and an account that is not root is told to use `sudo`. Without the service, leave `sudo` out.
+
+HQ makes a P-256 device key in its home (`signer/device-key.pem`, 0600) and starts Harbor's device-code grant. It prints a link and a code; approve it in Harbor, in any browser. Harbor then lists the Mac as an active device. `harbor status` and `harbor check-in` do one step each. Set `AGENT_BOT_HARBOR` to use another Harbor than `https://agents.true-line.ai`.
+
+### What Harbor can ask for
+
+While the service runs, it asks Harbor for requests about once a minute, and every five seconds for five minutes after one. The owner can ask for Machine's status and receipts, the list of Homebrew packages, and to install or update one. HQ passes each request to Machine and sends Machine's signed answer back. Machine still refuses what it would refuse locally, such as a package on the admin's block list. Settings can't be read or changed from Harbor yet.
+
+- Before the first request, HQ shows Harbor its own public key and Machine's, in one exchange that both signed. Harbor checks every answer against them.
+- A request is written down as taken before it runs, so it never runs twice. If HQ stops halfway, that request gets no answer.
+- An answer that Harbor could not take is kept in `relay.json` in HQ's home and sent again.
+- A Mac approved as read-only gets no requests.
 
 Every reply from Harbor is checked against Harbor's Ed25519 response-signing key pinned in `governance/server-keys.json`. In the pilot the device key lives in HQ's own account. Machine-held signing (Machine's `hq-device` verb with a keyd Secure Enclave key, PDR-0091) is kept behind a flag: set `AGENT_BOT_HQ_DEVICE_KEY=machine`. It needs Machine's owner-presence pairing and a signed keyd, so it is not part of the pilot and is not tested end to end yet.
 
@@ -127,9 +138,10 @@ HQ and the helper meet at a socket in `$AGENT_BOT_HQ_SESSION_DIR`, a folder only
 | `setup.mjs` | `setup` and `uninstall`: Machine, the account, the service and pairing in one command |
 | `machine.mjs` | Machine channel client: signed requests, verified replies, the daemon key pin |
 | `catalog.mjs` | The `agent-bot-catalog/1` envelope Machine accepts |
+| `relay.mjs` | Harbor's requests: takes them, passes them to Machine and answers |
 | `harbor.mjs` | Harbor enrollment and check-in, reusing `hq/enrollment.mjs` and `hq/signer.mjs` |
 | `main.mjs` | The `agent-bot-hq` command |
 
 ## Tests
 
-`tests/core.test.mjs` runs against an in-process fake Machine. `tests/core-machine-interop.test.mjs` runs against a real Machine daemon when `AGENT_BOT_MACHINE_BIN` names a `managed-machine` binary; run it in a throwaway account, because Machine keeps its state in that account's home. `tests/core-harbor-interop.test.mjs` runs against agent-bot's e2e Harbor server when `AGENT_BOT_HARBOR_STATE` names its state file.
+`tests/core.test.mjs` runs against an in-process fake Machine. `tests/core-machine-interop.test.mjs` runs against a real Machine daemon when `AGENT_BOT_MACHINE_BIN` names a `managed-machine` binary; run it in a throwaway account, because Machine keeps its state in that account's home. `tests/core-harbor-interop.test.mjs` runs against agent-bot's e2e Harbor server when `AGENT_BOT_HARBOR_STATE` names its state file. `tests/core-relay-interop.test.mjs` needs both.
