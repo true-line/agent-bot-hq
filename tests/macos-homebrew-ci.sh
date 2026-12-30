@@ -437,6 +437,31 @@ ours | not_machine > "$WORK/now"
 if comm -13 <(not_machine < "$WORK/before") "$WORK/now" | grep .; then fail 'HQ left something behind'; fi
 "$MM" system-daemon status --json | jq -e '.. | .state? // empty | select(. == "running")'
 
+if [[ "$MACHINE_SRC" != published ]]; then
+  step 'Setup clears what an HQ without its account left, after a yes'
+  brew install "$TAP/agent-bot-hq"
+  sudo dscl . -create /Groups/_agent-bot-hq
+  sudo dscl . -create /Groups/_agent-bot-hq PrimaryGroupID 399
+  "$HQ" setup --json < /dev/null | jq -e '.machine == "reported"' # a group alone holds nothing to ask about
+  sudo dscl . -delete /Users/_agent-bot-hq
+  if echo no | "$HQ" setup; then fail 'setup went on without agreement'; fi
+  sudo test -e /var/agent-bot-hq/machine.pub || fail 'setup deleted the keys without agreement'
+  echo yes | "$HQ" setup
+  as_hq machine status --json | jq -e '.machine.state == "reported"'
+
+  step 'Setup gives Machine a new key when the old private key is gone, after a yes'
+  channel=$P/var/agent-machine
+  sudo "$MM" system-daemon uninstall
+  cp "$channel/daemon.pub" "$WORK/old.pub"
+  rm -rf "$HOME/.config/agent-machine"
+  if echo no | "$HQ" setup; then fail 'setup went on without agreement'; fi
+  cmp "$channel/daemon.pub" "$WORK/old.pub" || fail 'setup changed the key without agreement'
+  echo yes | "$HQ" setup
+  if cmp -s "$channel/daemon.pub" "$WORK/old.pub"; then fail 'the old key is still in use'; fi
+  as_hq machine status --json | jq -e '.machine.state == "reported"'
+  echo remove | "$HQ" uninstall
+fi
+
 step 'HQ comes back with a new key'
 brew install "$TAP/agent-bot-hq"
 "$HQ" setup --json | jq -e '.machine == "reported"'

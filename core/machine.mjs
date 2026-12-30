@@ -122,6 +122,9 @@ function exchange(socketPath, line, timeoutMs) {
   });
 }
 
+// Setup looks for these words, and then offers to trust the new key.
+export const KEY_CHANGED = "Machine's daemon key changed since HQ pinned it";
+
 // The daemon key HQ trusts. The first contact pins Machine's published
 // daemon.pub in HQ's home; later contacts must match that pin.
 export function daemonPin(home, dir) {
@@ -136,7 +139,7 @@ export function daemonPin(home, dir) {
     return { key: published, firstUse: true };
   }
   if (!pinned.equals(published)) {
-    throw new Error(`Machine's daemon key changed since HQ pinned it. If Machine was reinstalled on purpose, delete ${pinPath} and pair again.`);
+    throw new Error(`${KEY_CHANGED}. If Machine was reinstalled on purpose, run 'agent-bot-hq setup' again.`);
   }
   return { key: pinned, firstUse: false };
 }
