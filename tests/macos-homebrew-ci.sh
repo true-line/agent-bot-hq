@@ -447,7 +447,7 @@ if [[ "$MACHINE_SRC" != published ]]; then
   "$HQ" setup --json < /dev/null | jq -e '.machine == "reported"' # a group alone holds nothing to ask about
   sudo dscl . -delete /Users/_agent-bot-hq
   if echo no | "$HQ" setup; then fail 'setup went on without agreement'; fi
-  sudo test -e /var/agent-bot-hq/machine.pub || fail 'setup deleted the keys without agreement'
+  sudo test -e /var/agent-bot-hq/.agent-bot-hq/machine.pub || fail 'setup deleted the keys without agreement'
   echo yes | "$HQ" setup
   as_hq machine status --json | jq -e '.machine.state == "reported"'
 

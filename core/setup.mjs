@@ -162,7 +162,7 @@ export async function setup({ yes = false } = {}, deps = real) {
           await agree('Machine has another key than the one HQ saved. That is expected if Machine was removed and\n'
             + 'installed again on this Mac. Setup can make HQ trust the new key. If you did not do that, stop here.');
         }
-        const pin = join(installed.home, 'machine.pub');
+        const pin = join(installed.home, '.agent-bot-hq', 'machine.pub');
         deps.exec(SUDO, ['-u', service.ACCOUNT, '/bin/mv', '-f', pin, `${pin}.old`]);
         replaced = true;
         continue;

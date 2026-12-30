@@ -140,7 +140,7 @@ test('setup gives Machine a new key only after a yes, and then HQ trusts it', as
     const m = mac({ fails, answer, account: true });
     const result = await setup(options, m);
     assert.equal(m.ran[1], `${MACHINE} daemon install --new-identity --json`);
-    assert.deepEqual(m.ran.filter((l) => l.includes('/bin/mv')), ['/usr/bin/sudo -u _agent-bot-hq /bin/mv -f /var/agent-bot-hq/machine.pub /var/agent-bot-hq/machine.pub.old']);
+    assert.deepEqual(m.ran.filter((l) => l.includes('/bin/mv')), ['/usr/bin/sudo -u _agent-bot-hq /bin/mv -f /var/agent-bot-hq/.agent-bot-hq/machine.pub /var/agent-bot-hq/.agent-bot-hq/machine.pub.old']);
     assert.match(setupText(result), /sudo agent-bot-hq connect --force/);
   }
   const old = mac({ fails: () => 'no matching private key; restore it' });
