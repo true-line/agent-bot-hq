@@ -126,5 +126,11 @@ export function createJobs({ getMachine, getCatalogKey, now = Date.now }) {
       return { ...job };
     },
     settled: () => tail,
+    // Runs fn when the jobs before it are done, and before any later one.
+    exclusive(fn) {
+      const done = tail.then(fn);
+      tail = done.catch(() => {});
+      return done;
+    },
   };
 }

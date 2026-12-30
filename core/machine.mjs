@@ -14,6 +14,10 @@ import { publicKeyFromRaw } from './keys.mjs';
 
 const MAX_LINE = 1024 * 1024;
 const SKEW_SECONDS = 300;
+// A Homebrew install runs inside apply. Machine gives it 30 minutes, so HQ
+// waits a little longer than that.
+const APPLY_MS = 31 * 60_000;
+const PACKAGES_MS = 6 * 60_000;
 
 export function channelDir(env = process.env, platform = process.platform, arch = process.arch) {
   if (env.AGENT_MACHINE_CHANNEL) return env.AGENT_MACHINE_CHANNEL;
@@ -37,8 +41,8 @@ export function requestPayload(r) {
   return Buffer.from(parts.join('\n'));
 }
 
-export function signRequest(fields, key, { now = Date.now } = {}) {
-  const req = { ...fields, timestamp: Math.floor(now() / 1000), nonce: randomBytes(16).toString('base64url') };
+export function signRequest(fields, key, { now = Date.now, nonce = randomBytes(16).toString('base64url') } = {}) {
+  const req = { ...fields, timestamp: Math.floor(now() / 1000), nonce };
   req.public_key = key.publicKey.toString('base64');
   req.signature = sign(null, requestPayload(req), key.privateKey).toString('base64');
   return req;
@@ -151,6 +155,22 @@ export function createMachineClient({ home, key, dir = channelDir(), timeoutMs =
   }
   return {
     socketPath,
+    // Both keys of the pairing, for Harbor: { client, daemon }.
+    keys: () => ({ client: key.publicKey, daemon: daemonPin(home, dir).key }),
+    // One request with a nonce Harbor can recognize, and Machine's reply line
+    // as it was written, so that Harbor can check both signatures itself. A
+    // signed refusal is a reply too.
+    async exchange(fields, nonce) {
+      const { key: daemonKey } = daemonPin(home, dir);
+      const request = signRequest(fields, key, { nonce });
+      const response = await exchange(socketPath, `${JSON.stringify(request)}\n`, { apply: APPLY_MS, update: APPLY_MS, packages: PACKAGES_MS }[fields.verb] ?? timeoutMs);
+      let refused = false;
+      try { verifyReply(response, nonce, daemonKey, fields.verb); } catch (e) {
+        if (!(e instanceof MachineRefused)) throw e;
+        refused = true;
+      }
+      return { request, response, refused };
+    },
     available() {
       try { return lstatSync(socketPath).isSocket(); } catch { return false; }
     },
@@ -186,13 +206,11 @@ export function createMachineClient({ home, key, dir = channelDir(), timeoutMs =
     // Installed Homebrew packages: { homebrew, packages }. refresh updates
     // Homebrew's index first, so new versions show.
     async packages({ refresh = false } = {}) {
-      const r = await call({ verb: 'packages', option: refresh ? 'refresh' : 'list' }, { timeout: 6 * 60_000 });
+      const r = await call({ verb: 'packages', option: refresh ? 'refresh' : 'list' }, { timeout: PACKAGES_MS });
       return r.body;
     },
-    // A Homebrew install runs inside apply. Machine gives it 30 minutes, so
-    // HQ waits a little longer than that.
     async apply(planId) {
-      return (await call({ verb: 'apply', plan_id: planId }, { timeout: 31 * 60_000 })).state;
+      return (await call({ verb: 'apply', plan_id: planId }, { timeout: APPLY_MS })).state;
     },
   };
 }

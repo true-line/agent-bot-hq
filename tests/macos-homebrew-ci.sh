@@ -136,6 +136,13 @@ as_hq() { (cd / && sudo -u _agent-bot-hq -H "$HQ" "$@"); }
 as_hq brew install hello --json | jq -e '.state == "applied"'
 brew list --versions hello
 
+if [[ "$MACHINE_SRC" != published ]]; then
+  step 'Joining Harbor is for the service, through sudo'
+  if said="$("$HQ" connect 2>&1)"; then fail 'connect joined a copy outside the service'; fi
+  grep -F 'sudo agent-bot-hq connect' <<< "$said" || fail "unclear: $said"
+  sudo "$HQ" harbor status --json | jq -e '.enrolled == false'
+fi
+
 person="$(stat -f %Su /dev/console)"
 if [[ "$MACHINE_SRC" != published ]]; then
   jq -e --arg p "$person" --arg me "$(id -un)" 'if $p == $me then has("allow") | not else .allow == $p end' "$WORK/setup.json"
