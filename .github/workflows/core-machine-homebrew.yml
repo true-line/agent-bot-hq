@@ -95,7 +95,7 @@ jobs:
     runs-on: ${{ matrix.admin == 'terminal-only' && 'xcode-27' || 'macos-15' }}
     timeout-minutes: 30
     env:
-      MACHINE_REVISION: 01018c4b1e3870b3fa271b00dffe4c86f3710d18
+      MACHINE_REVISION: e5ac90703e80a0064f07191c8980bea568a70ca0
     steps:
       - name: Check out the event revision
         env:

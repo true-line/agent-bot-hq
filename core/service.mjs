@@ -297,6 +297,7 @@ const quiet = (cmd, args, exec = execFileSync) => {
 function accountAttr(record, name) {
   try {
     const out = execFileSync('/usr/bin/dscl', ['.', '-read', record, name], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    if (/^No such key/m.test(out)) return '';
     return out.slice(out.indexOf(':') + 1).trim();
   } catch (e) {
     if (`${e.stdout}${e.stderr}`.includes('eDSRecordNotFound')) return null;
@@ -308,6 +309,12 @@ function deleteRecord(record) {
   try { execFileSync('/usr/bin/dscl', ['.', '-delete', record], { stdio: 'pipe' }); } catch {
     throw new Error(`macOS refused to delete ${record}. Give your terminal Full Disk Access in System Settings > Privacy & Security, then run this again`);
   }
+}
+
+// What a removed account can leave behind. Either one stops Machine from
+// creating the account again.
+export function leftovers() {
+  return { group: accountAttr(`/Groups/${ACCOUNT}`, 'PrimaryGroupID') !== null, home: existsSync(ACCOUNT_HOME) ? ACCOUNT_HOME : null };
 }
 
 // Remove the service and everything else HQ keeps outside its package: its
@@ -337,8 +344,15 @@ export async function purge() {
     }
     deleteRecord(user);
   }
-  if (accountAttr(`/Groups/${ACCOUNT}`, 'RealName') === ACCOUNT_ROLE) deleteRecord(`/Groups/${ACCOUNT}`);
   rmSync(ACCOUNT_HOME, { recursive: true, force: true });
+  const group = `/Groups/${ACCOUNT}`;
+  const gid = accountAttr(group, 'PrimaryGroupID');
+  if (gid !== null) {
+    if (accountAttr(group, 'RealName') !== ACCOUNT_ROLE && (!/^3\d\d$/.test(gid) || accountAttr(group, 'GroupMembership') !== '')) {
+      throw new Error(`the ${ACCOUNT} group is not the one Machine creates; it was kept. If nothing uses it, run:\n\n  sudo dscl . -delete ${group}`);
+    }
+    deleteRecord(group);
+  }
   return { label: LABEL, removed: [PLIST, SESSION_PLIST, SESSION_DIR, CODE_DIR, ACCOUNT, ACCOUNT_HOME] };
 }
 

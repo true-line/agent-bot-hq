@@ -1,13 +1,14 @@
 // One command to install, and one to remove, Machine and HQ as services on a
 // Mac. Run by the Mac's admin (the account that owns Homebrew) in their own
 // terminal, without sudo: each step that needs root asks through sudo.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { KEY_CHANGED } from './machine.mjs';
 import * as service from './service.mjs';
 
 const SUDO = '/usr/bin/sudo';
@@ -21,19 +22,26 @@ const TAP = 'true-line/agent-bot-machine';
 
 const machineLabel = (deps) => MACHINE_LABELS.find((label) => deps.exists(`/Library/LaunchDaemons/${label}.plist`));
 
-// The person sees each command's own errors and sudo's password prompt.
+// The person sees each command's own errors and sudo's password prompt. Machine
+// reports a failure as JSON on stderr, so its stderr is read as well: setup acts
+// on some failures, and the person gets the message instead of the JSON.
+export function run(cmd, args, readErrors = cmd === MACHINE) {
+  const got = spawnSync(cmd, args, { encoding: 'utf8', stdio: ['inherit', 'pipe', readErrors ? 'pipe' : 'inherit'], cwd: '/', maxBuffer: 64 * 1024 * 1024 });
+  const why = got.error || got.status !== 0 ? reason(got.stderr ?? '') ?? reason(got.stdout ?? '') : undefined;
+  if (why) throw new Error(why);
+  if (got.stderr) process.stderr.write(got.stderr);
+  if (got.error) throw got.error;
+  if (got.status !== 0) throw new Error(`Command failed: ${[cmd, ...args].join(' ')}`);
+  return got.stdout;
+}
+
 const real = {
   exists: existsSync,
-  exec(cmd, args) {
-    try {
-      return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'], cwd: '/' });
-    } catch (e) {
-      throw new Error(reason(e.stdout) ?? e.message);
-    }
-  },
+  exec: (cmd, args) => run(cmd, args),
   say: (line) => console.error(line),
   sleep,
   accountHome: () => service.accountHome(),
+  hqLeftovers: () => service.leftovers(),
   homebrewPackage: () => service.homebrewPackage(),
   clearHomebrewTraces: () => clearHomebrewTraces(),
   // Who is signed in to the desktop, when it is not the caller.
@@ -55,8 +63,8 @@ const real = {
   },
 };
 
-// With --json a failing command explains itself on stdout, as HQ's "error" or
-// Machine's "message". Without this the person sees only "Command failed".
+// With --json a failing command explains itself, as HQ's "error" on stdout or
+// Machine's "message" on stderr. Without this the person sees only "Command failed".
 export function reason(output) {
   for (const name of ['error', 'message']) {
     try { return field(output, name); } catch { /* not in this output */ }
@@ -84,8 +92,14 @@ export function field(output, name) {
 
 // Safe to run again: after an upgrade it restarts Machine and refreshes the
 // service's code, and after a failure it carries on from the first step that is not done.
-export async function setup(deps = real) {
+export async function setup({ yes = false } = {}, deps = real) {
   deps.checkCaller();
+  // Giving up what an earlier install left is the person's choice.
+  const agree = async (what) => {
+    deps.say(`\n${what}`);
+    if (!yes && (await deps.ask('\nType yes to continue: ')).trim().toLowerCase() !== 'yes') throw new Error('setup stopped; what the earlier install left is still there');
+  };
+  let newKey = false;
   if (!deps.exists(MACHINE)) {
     deps.say('Installing Agent-Bot Machine with Homebrew');
     // The --json result is alone on stdout, so Homebrew's progress is not shown.
@@ -95,7 +109,17 @@ export async function setup(deps = real) {
   const running = machineLabel(deps);
   if (!running) {
     deps.say('Starting Machine, which manages this Mac for HQ');
-    deps.exec(MACHINE, ['daemon', 'install', '--json']);
+    try {
+      deps.exec(MACHINE, ['daemon', 'install', '--json']);
+    } catch (e) {
+      if (!e.message.includes('no matching private key')) throw e;
+      if (!e.message.includes('--new-identity')) throw new Error(`${e.message}\n\nA newer Machine can go on from here. Upgrade it, then run setup again:\n\n  brew upgrade ${TAP}/managed-machine`);
+      await agree('An earlier Machine on this Mac left its public key, and this account does not have the private key.\n'
+        + 'Setup can set the old key aside and give Machine a new one. If another account of this Mac runs\n'
+        + 'Machine, or you have a backup of ~/.config/agent-machine, stop here and use that instead.');
+      deps.exec(MACHINE, ['daemon', 'install', '--new-identity', '--json']);
+      newKey = true;
+    }
     deps.say('Your password lets Machine start at boot (root owns /Library/LaunchDaemons)');
     deps.exec(SUDO, [MACHINE, 'system-daemon', 'install', '--json']);
   } else {
@@ -107,6 +131,16 @@ export async function setup(deps = real) {
     else deps.exec(SUDO, ['/bin/launchctl', 'kickstart', '-k', `system/${running}`]);
   }
   if (!deps.accountHome()) {
+    const left = deps.hqLeftovers();
+    if (left.home) {
+      await agree(`An earlier HQ left its files in ${left.home}, but its ${service.ACCOUNT} account is gone.\n`
+        + 'Setup can delete them and start fresh. They hold that HQ\'s keys, so if this Mac was connected to\n'
+        + 'Harbor, connect it again afterwards and remove its old entry there.');
+    }
+    if (left.home || left.group) {
+      deps.say('Clearing what an earlier HQ left (needs root)');
+      deps.exec(SUDO, [...SELF, 'service', 'purge', '--json']);
+    }
     deps.say(`Creating the ${service.ACCOUNT} account HQ runs in (needs root)`);
     const plan = field(deps.exec(MACHINE, ['members', 'plan', '--json']), 'plan_id');
     deps.exec(SUDO, [MACHINE, 'members', 'apply', plan, '--admin', '--json']);
@@ -119,13 +153,26 @@ export async function setup(deps = real) {
   deps.exec(MACHINE, [...installed.pair.command.split(' ').slice(1), '--json']);
   const asHq = (...args) => deps.exec(SUDO, ['-u', service.ACCOUNT, '/usr/bin/env', '-i', `HOME=${installed.home}`, 'PATH=/usr/bin:/bin',
     installed.node, `${installed.code}/core/main.mjs`, ...args, '--json']);
+  let replaced = false;
   for (let left = 20; ; left--) {
     try {
       const machine = field(asHq('machine', 'status'), 'machine');
       const desktop = deps.otherDesktop();
       const allow = desktop !== null && !field(asHq('ui', 'accounts'), 'accounts').includes(desktop) ? desktop : undefined;
-      return { account: installed.account, label: installed.label, machine: machine.state, ...(allow && { allow }) };
+      // Harbor keeps the Machine key it first saw, and only a person can change that.
+      const reconnect = replaced && field(asHq('harbor', 'status'), 'enrolled') === true;
+      return { account: installed.account, label: installed.label, machine: machine.state, ...(allow && { allow }), ...(reconnect && { reconnect }) };
     } catch (e) {
+      if (!replaced && e.message.includes(KEY_CHANGED)) {
+        if (!newKey) {
+          await agree('Machine has another key than the one HQ saved. That is expected if Machine was removed and\n'
+            + 'installed again on this Mac. Setup can make HQ trust the new key. If you did not do that, stop here.');
+        }
+        const pin = join(installed.home, '.agent-bot-hq', 'machine.pub');
+        deps.exec(SUDO, ['-u', service.ACCOUNT, '/bin/mv', '-f', pin, `${pin}.old`]);
+        replaced = true;
+        continue;
+      }
       if (left === 0) throw new Error(`HQ is installed but Machine does not answer it: ${e.message}`);
       await deps.sleep(500);
     }
@@ -143,6 +190,11 @@ ${result.allow} is signed in to the desktop and can't open the web UI yet. To al
   sudo agent-bot-hq ui allow ${result.allow}
 
 That lets ${result.allow} install and update packages and apps on this Mac.
+` : ''}${result.reconnect ? `
+Machine has a new key, so Harbor no longer reaches this Mac. Connect it again, then remove
+its old entry in Harbor under Devices:
+
+  sudo agent-bot-hq connect --force
 ` : ''}
 To remove everything again: managed-machine uninstall --all`;
 }

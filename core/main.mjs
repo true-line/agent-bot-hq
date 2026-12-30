@@ -14,7 +14,8 @@ import * as lifecycle from './setup.mjs';
 
 const USAGE = `usage: agent-bot-hq <command> [--json]
 
-  setup                  (macOS) start Machine and HQ as services and pair them; asks for your password
+  setup [--yes]          (macOS) start Machine and HQ as services and pair them; asks for your password,
+                         and before it gives up what an earlier install left (--yes agrees)
   uninstall [--yes]      (macOS) remove HQ completely: service, account, keys, pairing and package
   pair                   show HQ's channel key and the command that pairs it with Machine
   machine status         ask Machine for its status over the signed channel
@@ -208,8 +209,8 @@ export async function run(argv, { env = process.env, out = console.log, harborOp
     return 0;
   }
 
-  if (cmd === 'setup' && !sub) {
-    const result = await lifecycle.setup();
+  if (cmd === 'setup' && (!sub || sub === '--yes') && !arg) {
+    const result = await lifecycle.setup({ yes: sub === '--yes' });
     print(lifecycle.setupText(result), result);
     return 0;
   }
