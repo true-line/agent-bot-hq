@@ -441,7 +441,9 @@ if [[ "$MACHINE_SRC" != published ]]; then
   step 'Setup clears what an HQ without its account left, after a yes'
   brew install "$TAP/agent-bot-hq"
   sudo dscl . -create /Groups/_agent-bot-hq
-  sudo dscl . -create /Groups/_agent-bot-hq PrimaryGroupID 399
+  gid=399 # macOS refuses an id that another group has
+  while dscl . -list /Groups PrimaryGroupID | awk -v id="$gid" '$NF == id { used = 1 } END { exit !used }'; do gid=$((gid - 1)); done
+  sudo dscl . -create /Groups/_agent-bot-hq PrimaryGroupID "$gid"
   "$HQ" setup --json < /dev/null | jq -e '.machine == "reported"' # a group alone holds nothing to ask about
   sudo dscl . -delete /Users/_agent-bot-hq
   if echo no | "$HQ" setup; then fail 'setup went on without agreement'; fi
